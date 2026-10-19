@@ -1956,6 +1956,92 @@ test("parsePlanProposal drops invalid entries and returns null when nothing surv
 	assert.equal(p.tiers[0].items.length, 1);
 });
 
+// ── Stray closer that closes the tiers array / root early (tier mining) ────
+//
+// A stray `]` that closes the `tiers` array early (or a stray `}` that closes
+// the root before the last tiers) used to make the parser stop at the first
+// balanced point and silently drop every tier emitted after it, so the
+// questionnaire showed only a subset of the priority tiers. The mining
+// fallback recovers all of them.
+
+test("parsePlanProposal recovers tiers after a stray ] that closes the tiers array early", () => {
+	// `}]},` after P0 (the tiers array closes, P1/P2 sit outside it).
+	const text =
+		'```plan\n' +
+		'{"summary":"S","tiers":[' +
+		'{"id":"P0","label":"Critical","items":[{"title":"a"}]}},' +
+		'{"id":"P1","label":"High","items":[{"title":"b"}]}]}, ' +
+		'{"id":"P2","label":"Medium","items":[{"title":"c"}]}]\n' +
+		'```\n';
+	const p = parsePlanProposal(text);
+	assert.ok(p);
+	assert.deepEqual(p.tiers.map((t) => t.id), ["P0", "P1", "P2"]);
+	assert.equal(p.tiers[2].items[0].title, "c");
+});
+
+test("parsePlanProposal recovers tiers when the whole block fails to parse", () => {
+	// A stray `]` after P1 (closes the tiers array) and a stray `}` after that
+	// (closes the root) before P2, so nothing parses as a whole object (data is
+	// null). Only the mining fallback can still reach P2.
+	const text =
+		'```plan\n' +
+		'{"summary":"S","tiers":[' +
+		'{"id":"P0","label":"Critical","items":[{"title":"a"}]}},' +
+		'{"id":"P1","label":"High","items":[{"title":"b"}]}]}}, ' +
+		'{"id":"P2","label":"Medium","items":[{"title":"c"}]}]\n' +
+		'```\n';
+	const p = parsePlanProposal(text);
+	assert.ok(p);
+	assert.deepEqual(p.tiers.map((t) => t.id), ["P0", "P1", "P2"]);
+});
+
+test("parsePlanProposal recovers tiers after a stray } that closes the root early", () => {
+	const text =
+		'```plan\n' +
+		'{"summary":"S","tiers":[' +
+		'{"id":"P0","label":"Critical","items":[{"title":"a"}]}},' +
+		'{"id":"P1","label":"High","items":[{"title":"b"}]}},' +
+		'{"id":"P2","label":"Medium","items":[{"title":"c"}]}]}}, ' +
+		'"trailing":"garbage"\n' +
+		'```\n';
+	const p = parsePlanProposal(text);
+	assert.ok(p);
+	assert.deepEqual(p.tiers.map((t) => t.id), ["P0", "P1", "P2"]);
+});
+
+test("parsePlanProposal recovers tiers even when a detail string holds braces", () => {
+	const text =
+		'```plan\n' +
+		'{"summary":"S","tiers":[' +
+		'{"id":"P0","label":"Critical","items":[{"title":"a","detail":"if (x) { return y; }"}]}},' +
+		'{"id":"P1","label":"High","items":[{"title":"b"}]}],' +
+		'{"id":"P2","label":"Medium","items":[{"title":"c"}]}]\n' +
+		'```\n';
+	const p = parsePlanProposal(text);
+	assert.ok(p);
+	assert.deepEqual(p.tiers.map((t) => t.id), ["P0", "P1", "P2"]);
+	assert.equal(p.tiers[0].items[0].detail, "if (x) { return y; }");
+});
+
+test("parsePlanProposal does not invent tiers from a block with no items", () => {
+	// Mining only matches objects that carry a non-empty `items` array, so a
+	// block with no tiers yields nothing (not a spurious tier).
+	assert.equal(parsePlanProposal("```plan\n{\"summary\":\"s\"}\n```"), null);
+	assert.equal(parsePlanProposal("```plan\n{\"summary\":\"s\",\"tiers\":[]}\n```"), null);
+});
+
+test("parsePlanProposal recovers the summary from a block that fails to parse", () => {
+	const text =
+		'```plan\n' +
+		'{"summary":"recovered note","tiers":[' +
+		'{"id":"P0","items":[{"title":"a"}]}]}, ' +
+		'{"id":"P1","items":[{"title":"b"}]}]\n' +
+		'```\n';
+	const p = parsePlanProposal(text);
+	assert.ok(p);
+	assert.equal(p.summary, "recovered note");
+});
+
 test("parsePlanProposal trims the summary and drops it when blank", () => {
 	const p = parsePlanProposal(
 		"```plan\n{\"summary\":\"  padded  \",\"tiers\":[{\"items\":[{\"title\":\"x\"}]}]}\n```\n",

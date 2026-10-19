@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.23.0] - 2026-10-19
+
+### Fixed
+
+- **A stray `]` or `}` could silently drop priority tiers from the questionnaire**: the
+  0.22.0 closer repair only covered one placement (`}]}},`). When the agent's stray closer
+  closed the `tiers` array — or the root object — *early* (e.g. `...]},` after P0, or `...]}}`
+  before P2), `extractJsonObject` stopped at that first balanced point and the parser kept
+  only the tiers emitted so far. The questionnaire then showed a subset of the priorities
+  (sometimes only P0, or P1/P2 with P0 missing) with no indication that tiers were lost. The
+  plan parser now also *mines* the block's raw JSON for every tier-shaped object (one carrying
+  a non-empty `items` array, never the root or a leaf item), independent of the enclosing
+  braces, and uses it whenever it recovers more tiers than the structured path — including when
+  the block fails to parse as a whole. Tiers inside detail strings (code snippets with `{}`) are
+  never mistaken for structure, and a block with no items still yields nothing.
+
 ## [0.22.0] - 2026-10-12
 
 ### Fixed
