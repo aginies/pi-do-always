@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **A plan block in an ordinary turn was displayed raw, with no questionnaire**: the
+  proposal was only consumed when a Plan auto-run (or the turn finishing an interrupted one)
+  was *owed* a block. But the plan-block instruction stays visible in the conversation
+  context, so models imitate it and end a plain reply — "what should we do about X?" — with a
+  real `plan` block nobody captured: raw JSON at the bottom of the transcript and no way to
+  act on it. Any assistant turn whose reply ENDS with a parseable plan block is now captured
+  like an auto-run's (raw text kept for the parser, fence stripped from the TUI transcript per
+  `hidePlan`) and opens the questionnaire under the name `Ad-hoc plan`. The gate is narrow —
+  the block must be the very last thing in the reply and must parse to at least one action
+  item — so a plan fence quoted mid-reply as documentation or an example is never touched, and
+  chain steps still get no questionnaire. New `anyPlan` config (global or project, default
+  `true`) restores the old behavior when set to `false`.
+
 ## [0.23.0] - 2026-10-19
 
 ### Fixed

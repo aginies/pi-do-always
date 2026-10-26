@@ -164,6 +164,15 @@ type DoAlwaysConfig =
 			 */
 			planNudge?: boolean;
 			/**
+			 * Whether an ORDINARY turn (no Plan auto-run armed) whose reply ENDS
+			 * with a parseable plan block still opens the questionnaire. Models
+			 * imitate the plan-block instruction that is still visible in the
+			 * conversation context, so a plain "propose something" turn can end
+			 * with a real proposal nobody consumes. Default true; set false to
+			 * leave such a block in the transcript untouched.
+			 */
+			anyPlan?: boolean;
+			/**
 			 * A global alias map: `{ "rc": "Review changes" }` maps a short
 			 * alias string to a task name. Aliases are case-insensitive and
 			 * are tried before the task's own name. Invalid entries (non-string
@@ -212,6 +221,12 @@ interface ParsedDoAlwaysConfig {
 	 * (default: on).
 	 */
 	planNudge: boolean | undefined;
+	/**
+	 * The `anyPlan` field, if present: whether an ordinary turn whose reply
+	 * ends with a parseable plan block opens the questionnaire too.
+	 * undefined when the file does not set one (default: on).
+	 */
+	anyPlan: boolean | undefined;
 	/**
 	 * A global alias map parsed from the config object: `{ "rc": "Review changes" }`.
 	 * undefined when the file does not set one.
@@ -553,14 +568,14 @@ export function parseConfig(
 		data = JSON.parse(raw);
 	} catch (err) {
 		onError(`do-always: invalid JSON in ${path}: ${err}`);
-		return { tasks: [], shortcut: undefined, report: undefined, questionnaire: undefined, hidePlan: undefined, planNudge: undefined, aliases: undefined };
+		return { tasks: [], shortcut: undefined, report: undefined, questionnaire: undefined, hidePlan: undefined, planNudge: undefined, anyPlan: undefined, aliases: undefined };
 	}
 
 	const list = Array.isArray(data) ? data : data?.tasks;
 
 	if (!Array.isArray(list)) {
 		onError(`do-always: ${path} must be a JSON array of tasks or {"tasks": [...]}`);
-		return { tasks: [], shortcut: undefined, report: undefined, questionnaire: undefined, hidePlan: undefined, planNudge: undefined, aliases: undefined };
+		return { tasks: [], shortcut: undefined, report: undefined, questionnaire: undefined, hidePlan: undefined, planNudge: undefined, anyPlan: undefined, aliases: undefined };
 	}
 
 	const tasks: DoAlwaysTask[] = [];
@@ -649,6 +664,11 @@ export function parseConfig(
 		if (typeof data.planNudge === "boolean") planNudge = data.planNudge;
 		else onError(`do-always: ignoring invalid "planNudge" in ${path} (expected true or false)`);
 	}
+	let anyPlan: boolean | undefined;
+	if (!Array.isArray(data) && "anyPlan" in data) {
+		if (typeof data.anyPlan === "boolean") anyPlan = data.anyPlan;
+		else onError(`do-always: ignoring invalid "anyPlan" in ${path} (expected true or false)`);
+	}
 	let aliases: Record<string, string> | undefined;
 	if (!Array.isArray(data) && "aliases" in data) {
 		if (typeof data.aliases === "object" && data.aliases !== null && !Array.isArray(data.aliases)) {
@@ -662,7 +682,7 @@ export function parseConfig(
 		}
 	}
 
-	return { tasks, shortcut, merge, report, questionnaire, hidePlan, planNudge, aliases };
+	return { tasks, shortcut, merge, report, questionnaire, hidePlan, planNudge, anyPlan, aliases };
 }
 
 const KEY_MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
@@ -2067,6 +2087,28 @@ export function planBlockDiagnostics(text: string): PlanBlockDiagnostic {
 	if (lastError !== null) return { kind: "malformed", detail: lastError };
 	if (parsedButEmpty) return { kind: "empty" };
 	return { kind: "malformed", detail: "invalid JSON" };
+}
+
+/**
+ * Whether `text` ENDS with a plan block: a plan fence whose body runs to the
+ * end of the reply — a closed fence with nothing but whitespace after it, or a
+ * fence the reply never closed. This is the shape PLAN_OUTPUT_INSTRUCTION asks
+ * for ("the plan block must be the very last thing in your reply"), so a reply
+ * ending with one is a proposal even when no Plan auto-run asked for it, while
+ * a plan fence quoted mid-reply (documentation, an example, a discussion of the
+ * format) is ordinary content.
+ */
+export function endsWithPlanBlock(text: string): boolean {
+	if (typeof text !== "string" || text === "") return false;
+	const closedRe = new RegExp(PLAN_CLOSED_FENCE_RE.source, "gi");
+	let lastEnd = -1;
+	let match: RegExpExecArray | null;
+	while ((match = closedRe.exec(text)) !== null) lastEnd = match.index + match[0].length;
+	const tail = lastEnd >= 0 ? text.slice(lastEnd) : text;
+	if (tail.trim() === "") return lastEnd >= 0;
+	// No closed fence at the end: an unclosed plan fence running to the end of
+	// the text counts too (the lenient parser reads it as the plan block).
+	return PLAN_UNCLOSED_FENCE_RE.test(tail);
 }
 
 /**

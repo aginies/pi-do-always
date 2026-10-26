@@ -67,6 +67,7 @@ import {
 	shouldAutoRun,
 	stepSummary,
 	stripPlanBlocks,
+	endsWithPlanBlock,
 	chainSummary,
 	formatDuration,
 	MAX_FILE_LINES,
@@ -272,6 +273,21 @@ test("parseConfig ignores a non-boolean global planNudge and reports it", () => 
 	assert.equal(out.planNudge, undefined);
 	assert.equal(errors.length, 1);
 	assert.match(errors[0], /invalid "planNudge"/);
+});
+
+test("parseConfig reads a global anyPlan from the object form", () => {
+	assert.equal(parseConfig(JSON.stringify({ tasks: [], anyPlan: false }), "test.json").anyPlan, false);
+	assert.equal(parseConfig(JSON.stringify({ tasks: [], anyPlan: true }), "test.json").anyPlan, true);
+	assert.equal(parseConfig(JSON.stringify({ tasks: [] }), "test.json").anyPlan, undefined);
+	assert.equal(parseConfig(JSON.stringify([{ name: "x", prompt: "p" }]), "test.json").anyPlan, undefined);
+});
+
+test("parseConfig ignores a non-boolean global anyPlan and reports it", () => {
+	const errors: string[] = [];
+	const out = parseConfig(JSON.stringify({ tasks: [], anyPlan: "yes" }), "test.json", (m) => errors.push(m));
+	assert.equal(out.anyPlan, undefined);
+	assert.equal(errors.length, 1);
+	assert.match(errors[0], /invalid "anyPlan"/);
 });
 
 test("PLAN_NUDGE_PROMPT carries the plan-block contract", () => {
@@ -2060,6 +2076,30 @@ test("parsePlanProposal accepts string items and a plan fence with trailing spac
 });
 
 // ── Plan block stripping ───────────────────────────────────────────────────
+
+test("endsWithPlanBlock is true only when the reply ENDS with the block", () => {
+	// The contract PLAN_OUTPUT_INSTRUCTION states: the block is the very last
+	// thing in the reply. That is what separates a proposal from a plan fence
+	// quoted as content (documentation, an example, a discussion of the format).
+	assert.equal(endsWithPlanBlock(planReply), true, "a trailing closed fence");
+	assert.equal(endsWithPlanBlock(planReply + "\n\n"), true, "trailing whitespace still counts");
+	assert.equal(endsWithPlanBlock(planReply + "Let me know."), false, "prose after the fence");
+	assert.equal(endsWithPlanBlock("See:\n\n" + planReply + "\nThat is the plan."), false, "a quoted example");
+	assert.equal(endsWithPlanBlock("Just prose."), false, "no fence at all");
+	assert.equal(endsWithPlanBlock("```json\n{}\n```"), false, "a fence that is not tagged plan");
+	assert.equal(endsWithPlanBlock(""), false, "empty text");
+});
+
+test("endsWithPlanBlock accepts an unclosed fence running to the end", () => {
+	// The truncation failure mode: no closing fence, the JSON runs to the end of
+	// the reply (the lenient parser still reads it as the plan block).
+	const unclosed =
+		"Plan:\n\n```plan\n" +
+		'{"summary":"S","tiers":[{"id":"P0","label":"Critical","items":[{"title":"t"}]}]}';
+	assert.equal(endsWithPlanBlock(unclosed), true);
+	assert.equal(endsWithPlanBlock(unclosed + "\n</tool_call>"), true, "leaked trailing tags still end the reply");
+	assert.equal(endsWithPlanBlock("```plan\nnot json\n"), true, "shape only — parsing is the caller's check");
+});
 
 test("stripPlanBlocks removes a trailing plan block", () => {
 	const { text, removed } = stripPlanBlocks(planReply);
