@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.24.1] - 2026-11-30
+
+### Changed
+
+- **Internal refactor: the 3,800-line `index.ts` is now a thin orchestrator** (484 lines)
+  wiring six single-purpose modules: `chain.ts` (chain lifecycle — run, resume, stop,
+  auto-run, plan-block capture, plan debt), `plan.ts` (plan-block parser, proposal
+  renderer, MoCap report), `config.ts` (schema, defaults, validation, merge),
+  `context.ts` (context block + changed-files cache), `state.ts` (typed session state),
+  and `ui/` (five picker/selector modules plus a shared `common.ts`). Behavior is
+  unchanged — the full test suite (271 tests) passes against the split. Dead code
+  dropped along the way (unused `groupCommitsByDate`/`DateGroup`, an over-exported
+  `extractPlanFences`, duplicate commit-browser tests), duplicated logic consolidated
+  (error closures, grace-timer literal, plan-fence regex, empty-commit check), and
+  stale doc comments corrected. The npm `files` array now ships all the new modules.
+
+### Fixed
+
+- **The dev-time pi install was months stale and pulled in vulnerable transitive
+  dependencies**: the lockfile pinned `@earendil-works/pi-coding-agent` 1.0.3, which
+  dragged in `undici` 8.10.2 (high — TLS validation bypass, DoS, cache poisoning) and
+  `minimatch` 10.2.6 (moderate — ReDoS DoS). The dev install now tracks pi 1.7.0
+  (undici 8.12.4, minimatch 11.0.3) and `npm audit` is clean. The runtime peer range
+  stays `*` — any recent pi works.
+
 ## [0.24.0] - 2026-10-26
 
 ### Fixed
