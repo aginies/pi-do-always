@@ -30,7 +30,6 @@ import {
 	formatPlanExecutionPrompt,
 	planBlockDiagnostics,
 	formatSelectedCommits,
-	groupCommitsByDate,
 	parseGitLogOutput,
 	parsePlanProposal,
 	parseGuard,
@@ -75,7 +74,6 @@ import {
 	validateChain,
 	GUARD_TYPES,
 	type CommitInfo,
-	type DateGroup,
 	type DoAlwaysTask,
 	type Guard,
 	type PlanProposal,
@@ -622,6 +620,45 @@ test("resolveTask falls back to name when no alias matches", () => {
 test("resolveTask returns undefined when neither alias nor name matches", () => {
 	assert.equal(resolveTask(aliasedSample, "deploy"), undefined);
 	assert.equal(resolveTask(aliasedSample, "D"), undefined);
+});
+
+// ── resolveTask with the config-level alias map ─────────────────────────────
+
+test("resolveTask resolves via the global alias map (case-insensitive)", () => {
+	const map = { rc: "Review changes" };
+	const tasks: DoAlwaysTask[] = [{ name: "Review changes", prompt: "p" }, { name: "Build", prompt: "p" }];
+	assert.equal(resolveTask(tasks, "rc", map)?.name, "Review changes");
+	assert.equal(resolveTask(tasks, "RC", map)?.name, "Review changes");
+});
+
+test("resolveTask: per-task alias wins over the global alias map", () => {
+	const tasks: DoAlwaysTask[] = [
+		{ name: "Review changes", prompt: "p", aliases: ["rc"] },
+		{ name: "Build", prompt: "p" },
+	];
+	// The map points "rc" at Build, but the per-task alias on Review changes wins.
+	assert.equal(resolveTask(tasks, "rc", { rc: "Build" })?.name, "Review changes");
+});
+
+test("resolveTask: global alias map wins over the task's own name", () => {
+	const tasks: DoAlwaysTask[] = [
+		{ name: "Build", prompt: "p" },
+		{ name: "review", prompt: "p" },
+	];
+	// "build" is a task name, but the map redirects it.
+	assert.equal(resolveTask(tasks, "build", { build: "review" })?.name, "review");
+});
+
+test("resolveTask: a global alias with an unknown target falls through to the name lookup", () => {
+	const tasks: DoAlwaysTask[] = [{ name: "Build", prompt: "p" }];
+	// The map's target matches no task; "build" itself is a task name.
+	assert.equal(resolveTask(tasks, "build", { build: "Ghost" })?.name, "Build");
+	assert.equal(resolveTask(tasks, "ghost", { ghost: "Ghost" }), undefined);
+});
+
+test("resolveTask: numbers ignore the global alias map", () => {
+	const tasks: DoAlwaysTask[] = [{ name: "Build", prompt: "p" }, { name: "review", prompt: "p" }];
+	assert.equal(resolveTask(tasks, "2", { 2: "Build" })?.name, "review");
 });
 
 // ── formatList ───────────────────────────────────────────────────────────────
@@ -1230,7 +1267,7 @@ test("the shipped sample config stays in sync with DEFAULT_TASKS", () => {
 	const samplePath = join(dirname(fileURLToPath(import.meta.url)), "..", "do-always.json");
 	const { tasks } = parseConfig(readFileSync(samplePath, "utf-8"), "do-always.json");
 	const key = (t: DoAlwaysTask) =>
-		JSON.stringify([t.name, t.category, t.description, t.prompt, t.requireDirty, t.when, t.autoRun, t.browser, t.hidden, t.notForCommits]);
+		JSON.stringify([t.name, t.category, t.description, t.prompt, t.requireDirty, t.when, t.autoRun, t.browser, t.hidden, t.notForCommits, t.aliases, t.guards, t.questionnaire, t.hidePlan]);
 	assert.deepEqual(
 		orderTasksByCategory(tasks).map(key),
 		orderTasksByCategory(DEFAULT_TASKS).map(key),
@@ -1320,27 +1357,6 @@ test("chainUndo skips names that were already removed", () => {
 test("chainUndo returns null when nothing is left to undo", () => {
 	const s = chainClear();
 	assert.deepEqual(chainUndo(s), { state: s, removed: null });
-});
-
-test("formatChainSequence numbers tasks and marks auto-run ones", () => {
-	const t1 = { name: "a", prompt: "p" };
-	const t2 = { name: "b", prompt: "p" };
-	const t3 = { name: "c", prompt: "p", autoRun: true };
-	assert.equal(formatChainSequence([t1, t2, t3], { items: ["a", "b"], history: [] }), "1.a → 2.b");
-	assert.equal(formatChainSequence([t1, t2, t3], { items: ["c", "a"], history: [] }), "1.⚡c → 2.a");
-	assert.equal(formatChainSequence([t1], { items: ["a"], history: [] }), "1.a");
-});
-
-test("reportFileName is do-always-report-tasks-YYYY-MM-DD-HHMM.md", () => {
-	assert.equal(resolveReportPath("/tmp", new Date("2024-01-01T12:00:00Z")).includes("do-always-report-tasks-"), true);
-});
-
-test("reportHeader has the title, project, and step list", () => {
-	const header = reportHeader("/tmp/project", ["review", "build"], new Date("2024-01-01T12:00:00Z"));
-	assert.equal(header.includes("# do-always chain report"), true);
-	assert.equal(header.includes("/tmp/project"), true);
-	assert.equal(header.includes("review"), true);
-	assert.equal(header.includes("build"), true);
 });
 
 test("chainRunLabel is a placeholder for zero, singular for one, counted for two", () => {
@@ -1821,38 +1837,6 @@ test("parseGitLogOutput handles subjects with tabs", () => {
 	assert.equal(parsed[0].subject, "subject\twith\ttabs");
 	assert.equal(parsed[0].date, "2025-01-13");
 	assert.equal(parsed[0].author, "Eve");
-});
-
-// Verify groupCommitsByDate
-test("groupCommitsByDate groups commits sharing the same date", () => {
-	const commits: CommitInfo[] = [
-		{ hash: "1".repeat(40), shortHash: "1111111", subject: "c1", date: "2025-01-15", author: "A", filesChanged: 1, insertions: 1, deletions: 0 },
-		{ hash: "2".repeat(40), shortHash: "2222222", subject: "c2", date: "2025-01-15", author: "B", filesChanged: 2, insertions: 2, deletions: 1 },
-		{ hash: "3".repeat(40), shortHash: "3333333", subject: "c3", date: "2025-01-14", author: "C", filesChanged: 0, insertions: 0, deletions: 0 },
-	];
-	const groups = groupCommitsByDate(commits);
-	assert.equal(groups.length, 2);
-	assert.equal(groups[0].date, "2025-01-15");
-	assert.equal(groups[0].count, 2);
-	assert.equal(groups[0].commits.length, 2);
-	assert.equal(groups[1].date, "2025-01-14");
-	assert.equal(groups[1].count, 1);
-	assert.equal(groups[1].commits.length, 1);
-});
-
-// Verify DateGroup shape via a manual construction.
-const sampleGroup: DateGroup = {
-	date: "2025-01-15",
-	count: 2,
-	commits: [
-		{ hash: "a".repeat(40), shortHash: "abc1234", subject: "feat: add x", date: "2025-01-15", author: "A", filesChanged: 3, insertions: 50, deletions: 2 },
-		{ hash: "b".repeat(40), shortHash: "def5678", subject: "fix: y", date: "2025-01-15", author: "B", filesChanged: 1, insertions: 10, deletions: 5 },
-	],
-};
-test("DateGroup has correct shape", () => {
-	assert.equal(sampleGroup.date, "2025-01-15");
-	assert.equal(sampleGroup.count, 2);
-	assert.equal(sampleGroup.commits.length, 2);
 });
 
 // Verify SelectedCommit shape.

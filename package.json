@@ -28,6 +28,12 @@
 	"files": [
 		"extensions/pi-do-always/index.ts",
 		"extensions/pi-do-always/tasks.ts",
+		"extensions/pi-do-always/chain.ts",
+		"extensions/pi-do-always/config.ts",
+		"extensions/pi-do-always/context.ts",
+		"extensions/pi-do-always/plan.ts",
+		"extensions/pi-do-always/state.ts",
+		"extensions/pi-do-always/ui",
 		"extensions/pi-do-always/do-always.json",
 		"README.md",
 		"pi.image.png"

@@ -162,6 +162,8 @@ the latest commit is selected and the first eligible `Plan` task (not
 
 ## Plan questionnaire
 
+![do-always — the plan questionnaire](plan_proposal.png)
+
 Auto-run `Plan` tasks (⚡) are asked to end their reply with a
 machine-readable `plan` block: a one-line summary plus the proposed action
 items grouped into priority tiers (`P0`, `P1`, …). When the run settles, the
@@ -424,3 +426,13 @@ npm test           # run the unit tests (node:test + tsx, in test/)
 The pure task logic (`parseConfig`, `mergeTasks`, `renderPrompt`, `resolveTask`, `formatList`) lives in
 [`tasks.ts`](./extensions/pi-do-always/tasks.ts) with no Pi dependencies, so it is unit-tested independently of the
 Pi runtime. The extension (`extensions/pi-do-always/index.ts`) imports that logic and adds only the Pi UI.
+
+For a quick end-to-end look at the plan-questionnaire flow outside the test
+suite, `test-harness/sim.ts` boots the extension against a fake pi runtime
+and drives a few auto-run scenarios (well-formed plan, truncated plan, no
+fence → nudge). It is a manual harness, not part of the typecheck or test
+run:
+
+```bash
+npx tsx test-harness/sim.ts
+```

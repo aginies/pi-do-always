@@ -63,8 +63,8 @@ export interface DoAlwaysTask {
 	 * A browser to open on selection instead of injecting the prompt directly.
 	 * Currently only "commits": opens the date-grouped commit browser, and the
 	 * selected commits drive the review prompt (see `fillPrompt` in index.ts).
-	 * The built-in "Review commits" task also triggers the browser by name, so
-	 * configs that predate this field keep working.
+	 * The legacy name-based trigger (any task named "Review commits") is gone
+	 * — loadConfig warns such tasks to adopt this field.
 	 */
 	browser?: BrowserType;
 	/**
@@ -554,9 +554,13 @@ export const DEFAULT_TASKS: DoAlwaysTask[] = [
 
 /**
  * Parse and validate a config file's contents.
- * Accepts a bare array of tasks or {"tasks": [...], "shortcut": "f4" | null}.
- * Invalid entries are skipped with a warning.
- * Returns empty results when the JSON is malformed or the shape is wrong.
+ * Accepts a bare array of tasks or the object form:
+ * {"tasks": [...], "shortcut": "f4" | null, "merge": "append" | "override",
+ *  "report": bool, "questionnaire": bool, "hidePlan": bool,
+ *  "planNudge": bool, "anyPlan": bool, "aliases": {"rc": "Review changes"}}
+ * (see DoAlwaysConfig for the field docs). Invalid entries are skipped with
+ * a warning. Returns empty results when the JSON is malformed or the shape
+ * is wrong.
  */
 export function parseConfig(
 	raw: string,
@@ -882,7 +886,7 @@ export function isTaskVisible(task: DoAlwaysTask, ctx: TaskContext): boolean {
 export const DEFAULT_CATEGORY_ORDER = ["Plan", "Browse", "Do", "Docs", "Ops", "Other"];
 
 /** A category group: a display name and the tasks that belong to it. */
-interface TaskGroup {
+export interface TaskGroup {
 	name: string;
 	items: DoAlwaysTask[];
 }
@@ -1066,9 +1070,17 @@ export function parseGuard(
 }
 
 /**
- * Resolve a task from a command argument: by number (1-based) or by name (case-insensitive).
+ * Resolve a task from a command argument: by number (1-based), by a
+ * per-task alias, by a config-level alias-map entry, or by name — all
+ * case-insensitive. `aliasMap` (the config-level "aliases" object) maps an
+ * arbitrary key to a task name; per-task aliases win over the map, and the
+ * map wins over the task's own name.
  */
-export function resolveTask(tasks: DoAlwaysTask[], arg: string): DoAlwaysTask | undefined {
+export function resolveTask(
+	tasks: DoAlwaysTask[],
+	arg: string,
+	aliasMap?: Record<string, string>,
+): DoAlwaysTask | undefined {
 	const a = arg.trim();
 	if (!a) return undefined;
 	if (/^\d+$/.test(a)) {
@@ -1079,6 +1091,13 @@ export function resolveTask(tasks: DoAlwaysTask[], arg: string): DoAlwaysTask | 
 	const lower = a.toLowerCase();
 	const aliasMatch = tasks.find((t) => t.aliases?.some((alias) => alias.toLowerCase() === lower));
 	if (aliasMatch) return aliasMatch;
+	if (aliasMap) {
+		const target = Object.entries(aliasMap).find(([key]) => key.toLowerCase() === lower)?.[1];
+		if (target) {
+			const byName = tasks.find((t) => t.name.toLowerCase() === target.toLowerCase());
+			if (byName) return byName;
+		}
+	}
 	return tasks.find((t) => t.name.toLowerCase() === lower);
 }
 
@@ -1293,10 +1312,19 @@ function reportTime(d: Date): string {
 	return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** Two-digit zero-padded number (month, day, hour, minute). */
+function pad2(n: number): string {
+	return String(n).padStart(2, "0");
+}
+
+/** YYYY-MM-DD HH:MM in the local timezone (the reports' stamp). */
+function reportStamp(now: Date): string {
+	return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${reportTime(now)}`;
+}
+
 /** File name for one chain run's report, e.g. do-always-report-tasks-2025-01-15-1432.md. Exported for tests. */
 export function reportFileName(now: Date): string {
-	const p = (n: number) => String(n).padStart(2, "0");
-	return `do-always-report-tasks-${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}.md`;
+	return `do-always-report-tasks-${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}.md`;
 }
 
 /**
@@ -1320,8 +1348,7 @@ export function resolveReportPath(
 
 /** Markdown header for a new report file. */
 export function reportHeader(projectPath: string, stepNames: string[], now: Date): string {
-	const p = (n: number) => String(n).padStart(2, "0");
-	const stamp = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${reportTime(now)}`;
+	const stamp = reportStamp(now);
 	return [
 		`# do-always chain report — ${stamp}`,
 		"",
@@ -1356,8 +1383,7 @@ export function reportStepSection(
 export function reportFooter(stepStatuses: string[], now: Date): string {
 	const done = stepStatuses.filter((s) => s === "completed").length;
 	const total = stepStatuses.length;
-	const p = (n: number) => String(n).padStart(2, "0");
-	const stamp = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${reportTime(now)}`;
+	const stamp = reportStamp(now);
 	const summary =
 		done === total ? `${done}/${total} completed` : `${done}/${total} completed — chain stopped early`;
 	return `---\n\n**Chain finished:** ${stamp} — ${summary}\n`;
@@ -1367,8 +1393,7 @@ export function reportFooter(stepStatuses: string[], now: Date): string {
 export function reportAbandonedFooter(stepStatuses: string[], now: Date): string {
 	const done = stepStatuses.filter((s) => s === "completed").length;
 	const total = stepStatuses.length;
-	const p = (n: number) => String(n).padStart(2, "0");
-	const stamp = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${reportTime(now)}`;
+	const stamp = reportStamp(now);
 	return `---\n\n**Chain abandoned:** ${stamp} — ${done}/${total} completed\n`;
 }
 
@@ -1518,16 +1543,6 @@ export interface SelectedCommit extends CommitInfo {
 	selectionOrder: number;
 }
 
-/** Group of commits sharing the same date. */
-export interface DateGroup {
-	/** Date string (YYYY-MM-DD). */
-	date: string;
-	/** Number of commits in this group. */
-	count: number;
-	/** Commits in this group (newest first). */
-	commits: CommitInfo[];
-}
-
 /**
  * Parse git log output formatted with:
  * `COMMIT%x09%H%x09%h%x09%s%x09%ad%x09%an` and optional `--shortstat`.
@@ -1575,20 +1590,6 @@ export function parseGitLogOutput(output: string): CommitInfo[] {
 	return commits;
 }
 
-/** Group commits by date (preserving existing order within and between groups). */
-export function groupCommitsByDate(commits: CommitInfo[]): DateGroup[] {
-	const groups = new Map<string, CommitInfo[]>();
-	for (const c of commits) {
-		if (!groups.has(c.date)) groups.set(c.date, []);
-		groups.get(c.date)!.push(c);
-	}
-	return [...groups.entries()].map(([date, groupCommits]) => ({
-		date,
-		count: groupCommits.length,
-		commits: groupCommits,
-	}));
-}
-
 /**
  * Format the selected commits as a numbered detail block (hash, subject,
  * author, date, stats per commit). Injected into task prompts via the
@@ -1614,11 +1615,23 @@ export function formatSelectedCommits(commits: SelectedCommit[]): string {
 //
 // Auto-run Plan tasks end their reply with a machine-readable plan block:
 // a fenced code block tagged "plan" carrying the proposed action items as
-// JSON (summary + tiers of items). PLAN_OUTPUT_INSTRUCTION is appended to
+// JSON (summary + tiers of items). PLAN_OUTPUT_INSTRUCTION is prepended to
 // Plan task prompts at render time so the agent emits the block; 
 // parsePlanProposal extracts and normalizes it; the selection state machine
 // and the execution prompt builder are pure so they can be unit-tested
 // without the Pi runtime.
+
+/**
+ * Shared "Rules:" block for the plan-block contract (used by both
+ * PLAN_OUTPUT_INSTRUCTION and PLAN_NUDGE_PROMPT so the two never drift).
+ */
+const PLAN_RULES =
+	"Rules:\n" +
+	"- One tier per priority level, most urgent first (P0, P1, P2, …)\n" +
+	"- Each item must be one concrete, independently doable action\n" +
+	"- Use an empty \"tiers\" array when no action is needed\n" +
+	"- The fenced block must contain ONLY the JSON — no explanation, no comments, no text after the closing }\n" +
+	"- The plan block must be the very last thing in your reply\n";
 
 /**
  * Instruction appended to Plan-category task prompts at render time: it
@@ -1630,12 +1643,7 @@ export const PLAN_OUTPUT_INSTRUCTION =
 	"Plan block (required):\n" +
 	"End your reply with a fenced code block tagged plan (\`\`\`plan) containing ONLY the JSON object — nothing else:\n" +
 	'{"summary":"one-line summary","tiers":[{"id":"P0","label":"Critical","items":[{"title":"short action","detail":"where and why (file:line if known)"}]}]}\n' +
-	"Rules:\n" +
-	"- One tier per priority level, most urgent first (P0, P1, P2, …)\n" +
-	"- Each item must be one concrete, independently doable action\n" +
-	"- Use an empty \"tiers\" array when no action is needed\n" +
-	"- The fenced block must contain ONLY the JSON — no explanation, no comments, no text after the closing }\n" +
-	"- The plan block must be the very last thing in your reply\n";
+	PLAN_RULES;
 
 /**
  * Follow-up sent when a completed auto-run Plan task's reply has no usable
@@ -1650,12 +1658,7 @@ export const PLAN_NUDGE_PROMPT =
 	"Your previous reply did not include the required plan block (or it was not valid JSON).\n" +
 	"Based on your findings above, emit it now: end your reply with a fenced code block tagged plan (\`\`\`plan) containing ONLY the JSON object — nothing else:\n" +
 	'{"summary":"one-line summary","tiers":[{"id":"P0","label":"Critical","items":[{"title":"short action","detail":"where and why (file:line if known)"}]}]}\n' +
-	"Rules:\n" +
-	"- One tier per priority level, most urgent first (P0, P1, P2, …)\n" +
-	"- Each item must be one concrete, independently doable action\n" +
-	"- Use an empty \"tiers\" array when no action is needed\n" +
-	"- The fenced block must contain ONLY the JSON — no explanation, no comments, no text after the closing }\n" +
-	"- The plan block must be the very last thing in your reply\n";
+	PLAN_RULES;
 
 /**
  * Sample reply for `/do-always testplan`: a well-formed reply whose closed
@@ -1741,7 +1744,7 @@ const PLAN_CLOSED_FENCE_RE = /(?:```+|~~~+)[^\S\n]*plan\b[^\n]*\r?\n([\s\S]*?)[^
  * Extract all plan code block bodies from text. Handles closed fences as well as
  * unclosed fences at the end of the text (e.g. when an LLM truncates or emits tool tags).
  */
-export function extractPlanFences(text: string): { body: string; closed: boolean }[] {
+function extractPlanFences(text: string): { body: string; closed: boolean }[] {
 	if (typeof text !== "string" || text === "") return [];
 	const results: { body: string; closed: boolean }[] = [];
 	const closedRe = new RegExp(PLAN_CLOSED_FENCE_RE.source, "gi");
