@@ -5,7 +5,7 @@
  * handlers can be split across modules without a message-passing layer.
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ChainStepOutcome, DoAlwaysTask } from "./tasks";
+import type { ChainStepOutcome, DoAlwaysTask, RunMode } from "./tasks";
 
 /**
  * Status of one chain step for the below-prompt status widget: pending
@@ -230,6 +230,14 @@ export interface DoAlwaysState {
 	 * and on session start.
 	 */
 	adhocPlanRaw: string | null;
+	/**
+	 * Per-task run-mode overrides set in this session (ctrl+p in the selector,
+	 * `/do-always mode <task> ...`), keyed by task name. They win over the
+	 * task's config `mode` field and over the derived default. They live in memory
+	 * only — a new session starts with none, because a mode chosen for one
+	 * conversation is not a promise about the next one. See run-mode.ts.
+	 */
+	runModeOverrides: Map<string, RunMode>;
 }
 
 /** Fresh state for a new extension instance. */
@@ -261,5 +269,6 @@ export function createInitialState(): DoAlwaysState {
 		stripOnlyTimer: null,
 		planFollowUpTask: null,
 		adhocPlanRaw: null,
+		runModeOverrides: new Map(),
 	};
 }

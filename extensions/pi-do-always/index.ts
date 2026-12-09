@@ -29,6 +29,8 @@
  *   /do-always review  → fill prompt for task named "review"
  *   /do-always list    → print the task list
  *   /do-always list-details → show the full prompt text each task injects
+ *   /do-always mode [task] [plan|run|fill|default] → show or set how a task
+ *       runs in this session (the command-line twin of the selector's ctrl+p)
  *   /do-always testplan [ok|malformed|stray|last] → dry-run the plan questionnaire
  *       on a sample reply (or the last assistant reply): shows what the
  *       parser concluded and offers the questionnaire; confirming prints
@@ -42,6 +44,7 @@
  *   config.ts  — config file loading + apply-to-state
  *   context.ts — git context building + the two context caches
  *   plan.ts    — plan capture/strip/offer state machine
+ *   run-mode.ts — a task's effective run mode (session override → config → default)
  *   chain.ts   — chain runner, report writer, status widget
  *   ui/        — the four TUI pickers + shared helpers
  */
@@ -55,11 +58,14 @@ import {
 	evaluateGuards,
 	evaluateWhen,
 	formatList,
+	formatRunModes,
 	formatSelectedCommits,
 	isValidKeyId,
+	parseRunMode,
 	planBlockDiagnostics,
+	runModeLabel,
+	runModeMarker,
 	resolveTask,
-	shouldAutoRun,
 	toPromptContext,
 	type DoAlwaysTask,
 	type SelectedCommit,
@@ -68,6 +74,7 @@ import {
 import { applyConfig, loadConfig, refreshVisible } from "./config";
 import { createSnapshotCache, createTtlContextCache, fetchCommitsPage, type SnapshotCache } from "./context";
 import { createInitialState, type DoAlwaysState } from "./state";
+import { cycleRunMode, runModeFor, runModeSourceFor, setRunMode } from "./run-mode";
 import {
 	armPendingSummary,
 	clearStripOnly,
@@ -159,7 +166,9 @@ export default function doAlways(pi: ExtensionAPI): void {
 			if (/\{\{\s*selected_commits\s*\}\}/.test(task.prompt)) {
 				chosen = task;
 			} else if (ctx.mode === "tui") {
-				const picked = await pickPlanTaskForCommits(ctx, planTasks, selected.length);
+				const picked = await pickPlanTaskForCommits(ctx, planTasks, selected.length, (t) =>
+					runModeMarker(runModeFor(state, t)),
+				);
 				if (!picked) {
 					ctx.ui.notify("do-always: no task chosen — commits not used", "info");
 					return;
@@ -208,7 +217,9 @@ export default function doAlways(pi: ExtensionAPI): void {
 		// Render with the same context the selector/preview used, so what the
 		// user saw is exactly what gets injected.
 		const prompt = renderTaskPrompt(state, task, toPromptContext(context));
-		if (shouldAutoRun(task)) {
+		// `plan` and `run` both send immediately; only `plan` asked for the plan
+		// block (renderTaskPrompt), so the summary path differs by itself.
+		if (runModeFor(state, task) !== "fill") {
 			// Fire-and-forget: sendUserMessage returns void; the run proceeds
 			// independently (see the chain control notes for why).
 			// Track the task so we can post a summary after agent_end.
@@ -314,6 +325,7 @@ export default function doAlways(pi: ExtensionAPI): void {
 				{ value: "list-details", label: "list-details" },
 				{ value: "replan", label: "replan" },
 				{ value: "questionnaire", label: "questionnaire (toggle)" },
+				{ value: "mode", label: "mode (show or set how a task runs)" },
 				{ value: "testplan", label: "testplan (dry-run the plan questionnaire)" },
 				...visible.map((t, i) => ({ value: t.name, label: `${i + 1}. ${t.name}` })),
 				// Config-level aliases (key → task name), resolved by `/do-always <key>`.
@@ -358,6 +370,44 @@ export default function doAlways(pi: ExtensionAPI): void {
 
 		if (arg.toLowerCase() === "list") {
 			ctx.ui.notify(formatList(visible), "info");
+			return;
+		}
+
+		// Per-task run mode: how a task runs when it is selected — `plan` (send +
+		// plan questionnaire), `run` (send as-is, plain summary) or `fill` (put the
+		// prompt in the editor). This is the command-line twin of the selector's
+		// ctrl+p; a task's config `mode` field is the permanent knob, an override
+		// here lasts for the session.
+		if (arg.split(/\s+/)[0].toLowerCase() === "mode") {
+			const rest = arg.trim().split(/\s+/).slice(1);
+			if (rest.length === 0) {
+				const head = "do-always run modes — ctrl+p in the selector, or /do-always mode <task> [plan|run|fill|default]:";
+				ctx.ui.notify(`${head}\n${formatRunModes(visible, (t) => runModeFor(state, t), (t) => runModeSourceFor(state, t))}`, "info");
+				return;
+			}
+			// The trailing token may be the mode; what precedes it is the task name
+			// (names contain spaces: "mode review changes fill").
+			const maybeMode = rest.length > 1 ? parseRunMode(rest[rest.length - 1]) : null;
+			const nameArg = (maybeMode === null ? rest : rest.slice(0, -1)).join(" ");
+			const target = resolveTask(/^\d+$/.test(nameArg) ? visible : state.tasks, nameArg, state.aliases);
+			if (!target) {
+				const available = visible.map((t, i) => `${i + 1}=${t.name}`).join(", ");
+				ctx.ui.notify(`do-always: unknown task "${nameArg}". Available: ${available}`, "error");
+				return;
+			}
+			if (maybeMode === null) {
+				const next = cycleRunMode(state, target);
+				ctx.ui.notify(`do-always: "${target.name}" → ${runModeLabel(next)} — this session only`, "info");
+				return;
+			}
+			if (maybeMode === "default") {
+				setRunMode(state, target.name, null);
+				const from = runModeSourceFor(state, target) === "config" ? "its config `mode`" : "its default";
+				ctx.ui.notify(`do-always: "${target.name}" → ${runModeLabel(runModeFor(state, target))} (${from})`, "info");
+				return;
+			}
+			setRunMode(state, target.name, maybeMode);
+			ctx.ui.notify(`do-always: "${target.name}" → ${runModeLabel(maybeMode)} — this session only`, "info");
 			return;
 		}
 

@@ -43,7 +43,6 @@ import {
 	reportWorthKeeping,
 	renderPrompt,
 	resolveReportPath,
-	shouldAutoRun,
 	stepSummary,
 	toPromptContext,
 	validateChain,
@@ -54,6 +53,7 @@ import {
 import type { ChainStepStatus, ChainStepView, DoAlwaysState } from "./state";
 import { changedFileCount, type SnapshotCache } from "./context";
 import { lastAssistantMessage, outcomeFromStopReason } from "./plan";
+import { runModeFor } from "./run-mode";
 
 /** The below-prompt status widget's key (one widget per extension instance). */
 const CHAIN_WIDGET_KEY = "do-always-chain";
@@ -499,7 +499,10 @@ export async function runChain(
 		};
 	}
 	const first = steps[0];
-	if (shouldAutoRun(first) || ctx.mode !== "tui") {
+	// A `fill`-mode first step waits in the editor (the user decides when the
+	// chain starts); anything else — and every non-TUI mode, where there is no
+	// editor to wait in — runs straight away.
+	if (runModeFor(state, first) !== "fill" || ctx.mode !== "tui") {
 		try {
 			showChainStatus(
 				state,

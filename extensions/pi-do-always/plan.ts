@@ -18,7 +18,6 @@ import {
 	assistantText,
 	endsWithPlanBlock,
 	formatPlanExecutionPrompt,
-	isPlanTask,
 	planBlockDiagnostics,
 	planSelectionClear,
 	planSelectedItems,
@@ -32,6 +31,7 @@ import {
 	type DoAlwaysTask,
 } from "./tasks";
 import type { DoAlwaysState, PlanCapture } from "./state";
+import { runModeFor } from "./run-mode";
 import { showPlanQuestionnaire } from "./ui/questionnaire";
 
 /** The task name shown for a plan block captured in an ordinary turn. */
@@ -39,8 +39,10 @@ export const AD_HOC_PLAN_LABEL = "Ad-hoc plan";
 
 /**
  * The prompt text for a task: its prompt rendered with the context, plus the
- * plan-output instruction when the task is a Plan task with the questionnaire
- * enabled (prepended so the LLM sees it first).
+ * plan-output instruction when the task runs in `plan` mode (prepended so the
+ * LLM sees it first). The instruction asks for a block only a questionnaire
+ * reads, so a task in `run`/`fill` mode gets a plain prompt — asking would only
+ * invite JSON nobody consumes.
  */
 export function taskPromptParts(
 	state: DoAlwaysState,
@@ -48,8 +50,7 @@ export function taskPromptParts(
 	ctx: Record<string, string>,
 ): { base: string; plan: boolean } {
 	const base = renderPrompt(task.prompt, ctx);
-	const enabled = task.questionnaire ?? state.questionnaireEnabled;
-	const plan = isPlanTask(task) && enabled && !/(?:```+|~~~+)[^\S\n]*plan\b/i.test(base);
+	const plan = runModeFor(state, task) === "plan" && !/(?:```+|~~~+)[^\S\n]*plan\b/i.test(base);
 	return { base, plan };
 }
 
@@ -64,13 +65,13 @@ export function renderTaskPrompt(state: DoAlwaysState, task: DoAlwaysTask, ctx: 
 }
 
 /**
- * The Plan task (questionnaire enabled) whose plan block a captured reply is
- * expected to end with, or null when the run owes no plan block at all.
+ * The task whose plan block a captured reply is expected to end with — i.e. the
+ * one in `plan` mode — or null when the run owes no plan block at all.
  */
 export function planTaskFor(state: DoAlwaysState, name: string | null): DoAlwaysTask | null {
 	if (!name) return null;
 	const task = state.tasks.find((t) => t.name === name);
-	if (!task || !isPlanTask(task) || !(task.questionnaire ?? state.questionnaireEnabled)) return null;
+	if (!task || runModeFor(state, task) !== "plan") return null;
 	return task;
 }
 
@@ -293,14 +294,19 @@ export async function offerPlanProposal(
 	const proposal = parsePlanProposal(captured.text);
 	if (!ctx) return;
 	const task = state.tasks.find((t) => t.name === captured.taskName);
-	const enabled = task?.questionnaire ?? state.questionnaireEnabled;
-	// A Plan task with the questionnaire enabled OWES a plan block: a reply
-	// that lacks a parseable one is a contract violation, so it gets a
-	// warning (or the nudge follow-up) instead of a plain "completed".
-	const blockExpected = task !== undefined && isPlanTask(task) && enabled;
+	// The questionnaire belongs to `plan` mode; an unknown task name (the ad-hoc
+	// capture, the testplan dry-run samples) falls back to the global setting.
+	const enabled = task !== undefined ? runModeFor(state, task) === "plan" : state.questionnaireEnabled;
+	// The prompt asked for a plan block only in `plan` mode (taskPromptParts'
+	// gate) — only then is a missing or invalid block a contract violation worth
+	// explaining; for any other run its absence is the expected outcome.
+	const blockExpected = task !== undefined && enabled;
 	if (!proposal || !enabled) {
 		const base = `do-always: ${stepSummary("completed", captured.taskName, 0, 0)}`;
 		if (!blockExpected) {
+			// Questionnaire disabled, or a task not in plan mode: the prompt never
+			// asked for a plan block, so its absence is not a contract violation —
+			// plain summary.
 			ctx.ui.notify(base, "info");
 			return;
 		}
@@ -489,6 +495,13 @@ function captureAdhocPlan(
 	if (!state.anyPlanEnabled || !state.questionnaireEnabled) return undefined;
 	// Chain steps never get the questionnaire (see runChainSteps).
 	if (isChainBusy()) return undefined;
+	// Neither does a reply that belongs to a tracked auto-run: that run is
+	// served by its own summary at agent_end (and, in plan mode, by its own
+	// questionnaire), and the summary branch returns before the ad-hoc one —
+	// so capturing here would strip a block that is then dropped, losing the
+	// proposal from the transcript without ever offering it. It also honors a
+	// task the user switched out of plan mode (ctrl+p → run): no questionnaire.
+	if (state.pendingSummaryTask || state.planFollowUpTask) return undefined;
 	const text = assistantText(message.content);
 	if (text.trim() === "") return undefined;
 	if (!endsWithPlanBlock(text) || planBlockDiagnostics(text).kind !== "ok") return undefined;

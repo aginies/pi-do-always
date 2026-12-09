@@ -18,6 +18,10 @@ import {
  * Pick which Plan task to run for the selected commits.
  * Returns the chosen task, or null if the user cancelled.
  *
+ * `markerOf` renders the row's run-mode marker cell (⚡ plan / ▶ run / empty
+ * fill — see `runModeMarker`); it defaults to the derived auto-run marker so a
+ * caller with no session state still gets a sensible row.
+ *
  * Navigation:
  *  - up/down: move cursor (wraps around)
  *  - enter: run the selected task
@@ -29,6 +33,7 @@ export function pickPlanTaskForCommits(
 	ctx: ExtensionContext,
 	candidates: DoAlwaysTask[],
 	commitCount: number,
+	markerOf: (task: DoAlwaysTask) => string = (t) => (shouldAutoRun(t) ? "⚡ " : ""),
 ): Promise<DoAlwaysTask | null> {
 	return new Promise<DoAlwaysTask | null>((resolve) => {
 		ctx.ui.custom<DoAlwaysTask | null>((tui, theme, _kb, done) => {
@@ -71,9 +76,11 @@ export function pickPlanTaskForCommits(
 				} else {
 					for (let i = 0; i < items.length; i++) {
 						const t = items[i];
-						const auto = shouldAutoRun(t);
-						const name = truncateToWidth(t.name, Math.max(10, width - 8 - (auto ? 3 : 0)), "…", true);
-						const rowText = `  ${String(i + 1).padStart(2)}  ${auto ? "⚡ " : ""}${name}`;
+						// The marker cell is 3 columns wide (⚡ 2 columns + padding) so
+						// marked rows stay aligned with the unmarked ones.
+						const marker = markerOf(t);
+						const name = truncateToWidth(t.name, Math.max(10, width - 8 - (marker ? 3 : 0)), "…", true);
+						const rowText = `  ${String(i + 1).padStart(2)}  ${marker}${name}`;
 						lines.push(i === cursor ? theme.bg("selectedBg", theme.bold(rowText)) : rowText);
 					}
 				}

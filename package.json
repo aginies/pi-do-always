@@ -32,6 +32,7 @@
 		"extensions/pi-do-always/config.ts",
 		"extensions/pi-do-always/context.ts",
 		"extensions/pi-do-always/plan.ts",
+		"extensions/pi-do-always/run-mode.ts",
 		"extensions/pi-do-always/state.ts",
 		"extensions/pi-do-always/ui",
 		"extensions/pi-do-always/do-always.json",

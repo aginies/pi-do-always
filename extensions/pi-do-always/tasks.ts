@@ -20,6 +20,15 @@ export interface DoAlwaysTask {
 	 */
 	autoRun?: boolean;
 	/**
+	 * How the task runs when it is selected: "plan" (send the prompt with the
+	 * plan-block instruction, then offer the questionnaire), "run" (send it
+	 * as-is, plain summary notification) or "fill" (put it in the editor).
+	 * This is the direct spelling of what `autoRun` + `questionnaire` express
+	 * indirectly, and it wins over both when set. `/do-always mode` shows which
+	 * field decided, and ctrl+p in the selector overrides it for the session.
+	 */
+	mode?: RunMode;
+	/**
 	 * Whether the task should be blocked when the working tree is clean
 	 * (`files_changed_count === 0`). When set and unmet, the extension notifies
 	 * instead of injecting, avoiding a no-op round-trip. Guards are evaluated
@@ -593,6 +602,13 @@ export function parseConfig(
 			if (typeof t.description === "string") task.description = t.description;
 			if (typeof t.category === "string" && t.category.trim() !== "") task.category = t.category.trim();
 			if (typeof t.autoRun === "boolean") task.autoRun = t.autoRun;
+			if (t.mode !== undefined) {
+				if (isRunMode(t.mode)) task.mode = t.mode;
+				else
+					onError(
+						`do-always: ignoring invalid "mode" for task "${t.name}" in ${path} (expected "plan", "run" or "fill")`,
+					);
+			}
 			if (typeof t.requireDirty === "boolean") task.requireDirty = t.requireDirty;
 			if (typeof t.hidden === "boolean") task.hidden = t.hidden;
 			if (typeof t.notForCommits === "boolean") task.notForCommits = t.notForCommits;
@@ -949,6 +965,161 @@ export function shouldAutoRun(task: DoAlwaysTask): boolean {
 	return isPlanTask(task);
 }
 
+// ---------------------------------------------------------------------------
+// Run modes
+//
+// One knob for the two things a Plan task does by default: sending its prompt
+// straight away (auto-run) and asking for the machine-readable "plan" block the
+// questionnaire parses. A task's mode comes from its own `mode` field when it
+// sets one, otherwise it is derived from the legacy fields (category, `autoRun`,
+// `questionnaire`); on top of that the user can override it per task for the
+// session — `ctrl+p` in the selector, or `/do-always mode` — so plan mode can be
+// dropped for one task without editing any file. All the functions here are
+// pure; the override map lives in `state.ts`.
+// ---------------------------------------------------------------------------
+
+/**
+ * How a task runs when it is selected:
+ * - `fill` — the prompt goes into the editor (review, tweak, press Enter)
+ * - `run` — the prompt is sent as-is: no plan block requested, so the reply
+ *   gets the plain summary notification
+ * - `plan` — sent with PLAN_OUTPUT_INSTRUCTION prepended; the reply's "plan"
+ *   block is captured, hidden and offered as the selection questionnaire
+ */
+export type RunMode = "fill" | "run" | "plan";
+
+/** The cycle order (least automated first): fill → run → plan → fill. */
+export const RUN_MODE_CYCLE: readonly RunMode[] = ["fill", "run", "plan"];
+
+/** Strict guard for the three mode names (config values — no CLI aliases). */
+export function isRunMode(value: unknown): value is RunMode {
+	return typeof value === "string" && (RUN_MODE_CYCLE as readonly string[]).includes(value);
+}
+
+/**
+ * The mode a task runs in when the user has not overridden it in this session:
+ * its own `mode` field when it sets one, otherwise the legacy derivation — an
+ * auto-run task is `plan` when a plan block would actually be asked for and read
+ * (Plan category with the questionnaire enabled) and `run` otherwise; anything
+ * else fills the editor. An explicit `mode` wins over `autoRun` and
+ * `questionnaire`, which are the older way to spell the same thing.
+ */
+export function defaultRunMode(task: DoAlwaysTask, questionnaireEnabled = true): RunMode {
+	if (isRunMode(task.mode)) return task.mode;
+	if (!shouldAutoRun(task)) return "fill";
+	return isPlanTask(task) && (task.questionnaire ?? questionnaireEnabled) ? "plan" : "run";
+}
+
+/** Where a task's effective mode comes from (shown by `/do-always mode`). */
+export type RunModeSource = "default" | "config" | "session";
+
+/** The next mode in the cycle (fill → run → plan → fill). */
+export function nextRunMode(mode: RunMode): RunMode {
+	const i = RUN_MODE_CYCLE.indexOf(mode);
+	return RUN_MODE_CYCLE[(i + 1) % RUN_MODE_CYCLE.length];
+}
+
+/**
+ * A task's effective mode: its session override when there is one, its
+ * config-derived default otherwise.
+ */
+export function resolveRunMode(
+	task: DoAlwaysTask,
+	overrides: ReadonlyMap<string, RunMode>,
+	questionnaireEnabled = true,
+): RunMode {
+	return overrides.get(task.name) ?? defaultRunMode(task, questionnaireEnabled);
+}
+
+/** The bare glyph for a mode: `⚡` plan, `▶` run, nothing for fill. */
+export function runModeGlyph(mode: RunMode): string {
+	return mode === "plan" ? "⚡" : mode === "run" ? "▶" : "";
+}
+
+/**
+ * The selector's marker cell for a mode, padded to the 3 columns the `⚡`
+ * marker occupies so rows with and without a marker stay aligned ("" for
+ * fill: no marker, no reserved column).
+ */
+export function runModeMarker(mode: RunMode): string {
+	const glyph = runModeGlyph(mode);
+	if (!glyph) return "";
+	// ⚡ is 2 columns wide, ▶ is 1 — pad both to 3 with the trailing space(s).
+	return glyph === "⚡" ? "⚡ " : "▶  ";
+}
+
+/** Human-readable mode label for footers and notifications. */
+export function runModeLabel(mode: RunMode): string {
+	return mode === "plan"
+		? "plan (send + plan questionnaire)"
+		: mode === "run"
+			? "run (send as-is, no questionnaire)"
+			: "fill (put the prompt in the editor)";
+}
+
+/**
+ * Compact mode label for the selector footer: glyph + name (`⚡ plan`,
+ * `▶ run`, `✎ fill`). Unlike `runModeGlyph`, `fill` gets a glyph here — the
+ * footer is the one place the mode is spelled out, and a row in `fill` mode
+ * carries no marker of its own.
+ */
+export function runModeShort(mode: RunMode): string {
+	return mode === "plan" ? "⚡ plan" : mode === "run" ? "▶ run" : "✎ fill";
+}
+
+/**
+ * Parse a mode name from the command line: `plan`, `run`, `fill` (plus the
+ * friendly aliases `on`/`off`), or `default` to clear the session override.
+ * Returns null for anything else.
+ */
+export function parseRunMode(text: string): RunMode | "default" | null {
+	switch (text.trim().toLowerCase()) {
+		case "plan":
+		case "on":
+			return "plan";
+		case "run":
+			return "run";
+		case "fill":
+		case "off":
+		case "editor":
+			return "fill";
+		case "default":
+		case "reset":
+			return "default";
+		default:
+			return null;
+	}
+}
+
+/**
+ * The `/do-always mode` listing: the visible tasks in selector order, each
+ * with its effective mode and where that mode comes from — the config's `mode`
+ * field, a session override (ctrl+p / `/do-always mode <task>`), or the default
+ * derived from the legacy fields.
+ */
+export function formatRunModes(
+	tasks: DoAlwaysTask[],
+	modeOf: (task: DoAlwaysTask) => RunMode,
+	sourceOf: (task: DoAlwaysTask) => RunModeSource = () => "default",
+): string {
+	const groups = groupTasksByCategory(tasks);
+	const lines: string[] = [];
+	const showHeaders = groups.length > 1;
+	let n = 0;
+	for (const g of groups) {
+		if (showHeaders) lines.push(g.name.toUpperCase());
+		for (const t of g.items) {
+			n++;
+			const mode = modeOf(t);
+			const source = sourceOf(t);
+			const note =
+				source === "session" ? " (set in this session)" : source === "config" ? " (config `mode`)" : "";
+			lines.push(`${n}. ${runModeGlyph(mode) ? `${runModeGlyph(mode)} ` : ""}${t.name} — ${mode}${note}`);
+		}
+	}
+	return lines.join("\n");
+}
+
 /**
  * Evaluate a task's guards against the current prompt context. Returns a
  * notification message (caller should notify and abort) when a guard fails, or
@@ -1262,17 +1433,23 @@ export function buildTableRows(groups: TaskGroup[], chain: ChainState): TableRow
 }
 
 /**
- * Footer preview of the chain: "1.⚡ Review changes → 2.Build". Tasks are
- * looked up in `tasks`; unknown names (a stale chain) are skipped.
+ * Footer preview of the chain: "1.⚡Review changes → 2.Build". Tasks are
+ * looked up in `tasks`; unknown names (a stale chain) are skipped. `markerOf`
+ * defaults to the config-derived ⚡ for auto-run tasks; callers that track
+ * session run-mode overrides pass one so the preview matches the selector.
  */
-export function formatChainSequence(tasks: DoAlwaysTask[], chain: ChainState): string {
+export function formatChainSequence(
+	tasks: DoAlwaysTask[],
+	chain: ChainState,
+	markerOf: (task: DoAlwaysTask) => string = (t) => (shouldAutoRun(t) ? "⚡" : ""),
+): string {
 	// O(n) index map so find → O(1) lookup.
 	const taskByName = new Map(tasks.map((t) => [t.name, t]));
 	const parts = chain.items
 		.map((name, i) => {
 			const t = taskByName.get(name);
 			if (!t) return null;
-			const marker = shouldAutoRun(t) ? "⚡" : "";
+			const marker = markerOf(t);
 			return `${i + 1}.${marker}${t.name}`;
 		})
 		.filter((p): p is string => p !== null);

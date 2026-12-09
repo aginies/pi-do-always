@@ -21,6 +21,7 @@ import {
 	getKeybindings,
 	matchesKey,
 	truncateToWidth,
+	visibleWidth,
 	wrapTextWithAnsi,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
@@ -36,7 +37,9 @@ import {
 	formatChainSequence,
 	groupTasksByCategory,
 	isTaskVisible,
-	shouldAutoRun,
+	runModeGlyph,
+	runModeMarker,
+	runModeShort,
 	toPromptContext,
 	type DoAlwaysTask,
 	type TaskContext,
@@ -45,6 +48,7 @@ import {
 import type { DoAlwaysState } from "../state";
 import type { SnapshotCache } from "../context";
 import { taskPromptParts } from "../plan";
+import { cycleRunMode, runModeFor } from "../run-mode";
 import { isPrintable, LIST_MAX_VISIBLE, matchesBackspace, matchesCancel, scrollWindow, separator } from "./common";
 
 /** What the selector resolved to: a single task (the classic pick), a chain to run, or a cancel. */
@@ -239,6 +243,9 @@ export async function showSelector(
 			// to the terminal's default background), so the marker carries
 			// the cursor.
 			const cursorMark = theme.fg("accent", "►");
+			// Chain-preview marker: the task's run-mode glyph (⚡/▶/—), so the
+			// footer sequence matches the rows after a ctrl+p toggle.
+			const chainMarker = (t: DoAlwaysTask) => runModeGlyph(runModeFor(state, t));
 
 			// Header.
 			lines.push(
@@ -278,7 +285,9 @@ export async function showSelector(
 					if (idx === undefined || idx < winStart || idx >= winStart + LIST_MAX_VISIBLE) continue;
 					itemShown++;
 					const task = row.task;
-					const auto = shouldAutoRun(task);
+					// Run mode (session override → config → derived default) drives
+					// the row marker: ⚡ plan, ▶ run, no marker for fill.
+					const marker = runModeMarker(runModeFor(state, task));
 					const focused = cursor.kind === "cell" && cursor.row === idx;
 					// Cursor markers: ► in the left gutter = TASK column, ► in the
 					// ORDER cell = ORDER column. The row background is applied too,
@@ -294,11 +303,11 @@ export async function showSelector(
 						: inOrderCol && tier === "narrow"
 							? `${theme.fg("warning", "►")} ${String(itemRows[idx].globalIndex + 1).padStart(2)}`
 							: `  ${String(itemRows[idx].globalIndex + 1).padStart(2)}`;
-					// ⚡ is 2 columns wide, so "⚡ " takes 3 — reserve it so
-					// auto-run rows align with the others (ORDER cell is
+					// The marker cell is exactly 3 columns wide (⚡ is 2 columns, ▶ 1,
+					// padded) so marked rows align with the others (the ORDER cell is
 					// hit-tested at a fixed x).
-					const name = truncateToWidth(task.name, taskCol - (auto ? 3 : 0), "…", true);
-					const taskCell = (auto ? "⚡ " : "") + name;
+					const name = truncateToWidth(task.name, taskCol - (marker ? 3 : 0), "…", true);
+					const taskCell = marker + name;
 					// Every ORDER cell is exactly ORDER_COL_W wide so the column
 					// stays aligned (and mouse hit-testing stays exact).
 					const orderCell =
@@ -331,7 +340,7 @@ export async function showSelector(
 				// Narrow tier: the chain gets its own line instead of a column.
 				if (tier === "narrow" && chain.items.length > 0) {
 					lines.push(
-						theme.fg("dim", truncateToWidth(`  chain: ${formatChainSequence(visibleTasks, chain)}`, width - 2, "…")),
+						theme.fg("dim", truncateToWidth(`  chain: ${formatChainSequence(visibleTasks, chain, chainMarker)}`, width - 2, "…")),
 					);
 				}
 			}
@@ -382,21 +391,49 @@ export async function showSelector(
 				lines.push(theme.fg("accent", `  ${runLabel}`));
 			}
 
-			// Context-sensitive footer.
+			// Context-sensitive footer. The segments are listed in priority order
+			// and assembled greedily — one that does not fit is skipped rather than
+			// pushing the rest off the terminal — so the run-mode hint stays visible
+			// at every width instead of being truncated away with the tail. A
+			// segment given as a list uses its first alternative that fits (the mode
+			// hint degrades to the bare key).
+			const fitFooter = (segments: (string | string[] | null)[], budget: number): string => {
+				let line = "";
+				for (const entry of segments) {
+					if (!entry) continue;
+					for (const seg of typeof entry === "string" ? [entry] : entry) {
+						const candidate = line === "" ? `  ${seg}` : `${line}  •  ${seg}`;
+						if (visibleWidth(candidate) <= budget) {
+							line = candidate;
+							break;
+						}
+					}
+				}
+				return line;
+			};
+			const modeRow = cursor.kind === "cell" ? itemRows[cursor.row] : undefined;
+			// What ctrl+p cycles, spelled out — `fill` has no row marker of its own,
+			// so the footer is where that state is readable.
+			const modeHint = modeRow
+				? [`ctrl+p ${runModeShort(runModeFor(state, modeRow.task))}`, "ctrl+p mode", "ctrl+p"]
+				: null;
+			const clearing = chain.items.length > 0 ? "ctrl+u clear" : null;
 			let footer: string;
 			if (cursor.kind === "run") {
 				footer =
 					chain.items.length > 0
-						? `  ⏎ run: ${formatChainSequence(visibleTasks, chain)}`
+						? `  ⏎ run: ${formatChainSequence(visibleTasks, chain, chainMarker)}`
 						: "  ⏎ run the chain (chain is empty)";
-			} else if (cursor.col === "order") {
-				const inChain = chain.items.includes(itemRows[cursor.row]?.task.name ?? "");
-				footer = inChain ? "  ← tasks  •  ⏎ remove  •  esc" : "  ← tasks  •  ⏎ add  •  esc";
-			} else {
-				footer = "  1-9 run now  •  ⏎ select  •  → order  •  ⌫ undo  •  esc";
+				lines.push(theme.fg("dim", truncateToWidth(footer, width - 2, "")));
+				return { lines, itemLine, runLine, orderColX };
 			}
-			if (chain.items.length > 0 && cursor.kind !== "run") footer += "  •  ctrl+u clear";
-			lines.push(theme.fg("dim", truncateToWidth(footer, width - 2, "")));
+			if (cursor.col === "order") {
+				const inChain = chain.items.includes(modeRow?.task.name ?? "");
+				footer = fitFooter(["← tasks", inChain ? "⏎ remove" : "⏎ add", modeHint, clearing, "esc"], width - 2);
+			} else {
+				footer = fitFooter(["1-9 run now", modeHint, "⏎ select", "→ order", clearing, "⌫ undo", "esc"], width - 2);
+			}
+			lines.push(theme.fg("dim", footer));
 
 			return { lines, itemLine, runLine, orderColX };
 		}
@@ -416,6 +453,20 @@ export async function showSelector(
 				// so digits pick a visible task by its number.
 				if (!filter && /^[1-9]$/.test(data) && Number(data) <= visibleTasks.length) {
 					finishSingle(visibleTasks[Number(data) - 1]);
+					return;
+				}
+				// Cycle the run mode of the row under the cursor (session scope):
+				// fill → run → plan → fill. The row marker and the footer show the
+				// new mode; `/do-always mode` does the same from the command line, and
+				// the task's `mode` config field is the permanent knob.
+				if (matchesKey(data, "ctrl+p")) {
+					const rows = getVisible().itemRows;
+					const row = cursor.kind === "cell" ? rows[cursor.row] : undefined;
+					if (row) {
+						cycleRunMode(state, row.task);
+						resetPreview();
+						tui.requestRender();
+					}
 					return;
 				}
 				// Filter typing (Backspace edits the filter; with an empty

@@ -397,3 +397,23 @@ test("a plan block with a stray closing brace still opens the questionnaire", as
 		"the tier AFTER the stray brace is still selectable and sent",
 	);
 });
+
+// ── Tracked auto-runs are never re-captured as ad-hoc ────────────────────────
+//
+// A reply that belongs to an armed auto-run is served by that run's own summary
+// at agent_end, which returns before the ad-hoc branch — so capturing it there
+// would strip a block that is then dropped, losing the proposal without ever
+// offering it. Run modes make this reachable on purpose: switching a Plan task
+// out of plan mode (ctrl+p → run) leaves the task tracked but expecting no block.
+
+test("a tracked auto-run's reply is never captured as ad-hoc", async () => {
+	const h = harness([{ ...PLAIN_TASK, autoRun: true }]);
+	await h.start();
+	await h.command("flow build");
+	assert.equal(h.sent().length, 1, "the auto-run was sent");
+	const reply = planReply("auto-run-tail");
+	await h.turn([reply]);
+	assert.equal(h.questionnaireOpened(), false, "no ad-hoc questionnaire for a tracked run");
+	assert.equal(hasFence(reply), true, "and its fence stays in the transcript");
+	assert.ok(h.notes().some((n) => n.includes("Flow Build")), "the run's own summary is posted");
+});
