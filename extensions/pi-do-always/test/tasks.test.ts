@@ -22,6 +22,7 @@ import {
 	chainClear,
 	chainRemove,
 	chainRunLabel,
+	endsWithPlanBlock,
 	chainUndo,
 	evaluateGuards,
 	evaluateWhen,
@@ -66,7 +67,6 @@ import {
 	shouldAutoRun,
 	stepSummary,
 	stripPlanBlocks,
-	endsWithPlanBlock,
 	chainSummary,
 	formatDuration,
 	MAX_FILE_LINES,
@@ -2367,6 +2367,53 @@ test("planBlockDiagnostics agrees with parsePlanProposal", () => {
 	}
 });
 
+test("planBlockDiagnostics reads the blocks only the tier miner can recover", () => {
+	// A stray `]` closes the tiers array early, so the JSON never parses — but
+	// both tiers are readable from the raw body (0.23.0 mining). The diagnostics
+	// must agree with parsePlanProposal: captureAdhocPlan gates on `kind === "ok"`,
+	// so a disagreement leaves a real proposal as raw JSON in the transcript.
+	const strayClose = planText(
+		'{"summary":"Two tiers","tiers":[' +
+			'{"id":"P0","label":"Critical","items":[{"title":"first","detail":"a.ts:1"}]}],' +
+			'{"id":"P1","label":"Important","items":[{"title":"second","detail":"b.ts:2"}]}]}',
+	);
+	assert.deepEqual(planBlockDiagnostics(strayClose), { kind: "ok", itemCount: 2 });
+	assert.equal(parsePlanProposal(strayClose)?.tiers.length, 2, "and the parser agrees");
+
+	// The root object never closes: mining still reads both tiers.
+	const unclosedRoot = planText(
+		'{"summary":"S","tiers":[{"id":"P0","items":[{"title":"a"}]}],{"id":"P1","items":[{"title":"b"}]}',
+	);
+	assert.deepEqual(planBlockDiagnostics(unclosedRoot), { kind: "ok", itemCount: 2 });
+
+	// Genuinely broken JSON is still malformed — there is nothing to mine.
+	const junk = planText("{not json at all");
+	assert.equal(planBlockDiagnostics(junk).kind, "malformed");
+	assert.equal(parsePlanProposal(junk), null);
+});
+
+test("planBlockDiagnostics and parsePlanProposal never disagree", () => {
+	const bodies = [
+		'{"summary":"S","tiers":[{"id":"P0","items":[{"title":"a"}]}]}', // well-formed
+		'{"summary":"S","tiers":[{"id":"P0","items":[{"title":"a"}]}]},', // trailing comma
+		'{"summary":"S","tiers":[{"id":"P0","items":[{"title":"a"}]}],{"id":"P1","items":[{"title":"b"}]}]}', // stray ]
+		'{"summary":"S","tiers":[{"id":"P0","items":[{"title":"a"}]}] {"id":"P1","items":[{"title":"b"}]}', // no comma
+		'{"tiers":[{"id":"P0","items":[{"title":"a"}]}},', // stray closer (0.22.0 sample)
+		"{not json}",
+		"{}",
+		'{"tiers":[]}',
+		'[{"id":"P0","items":[{"title":"a"}]}]', // root is an array
+	];
+	for (const body of bodies) {
+		const text = planText(body);
+		assert.equal(
+			planBlockDiagnostics(text).kind === "ok",
+			parsePlanProposal(text) !== null,
+			`diagnostics and parser disagree on: ${body}`,
+		);
+	}
+});
+
 // ── Plan item notes ────────────────────────────────────────────────────────
 
 test("planSelectedItems carries notes for selected items only", () => {
@@ -2631,4 +2678,83 @@ test("parsePlanProposal successfully parses the full MoCap report sample", () =>
 	const totalItems = p.tiers.reduce((n, t) => n + t.items.length, 0);
 	assert.equal(totalItems, 13);
 	assert.deepEqual(planBlockDiagnostics(text), { kind: "ok", itemCount: 13 });
+});
+
+// ---------------------------------------------------------------------------
+// Tier mining (0.23.0) — a block whose containers were closed out of order
+//
+// A stray `]` that closes the `tiers` array early makes the structured read
+// stop at the first balanced point, silently dropping every tier emitted after
+// it. normalizePlanData therefore also mines the raw body: every balanced
+// { ... } object carrying a non-empty `items` array (the root and the leaf
+// items excluded) is a tier, outermost first, in document order.
+// ---------------------------------------------------------------------------
+
+const FENCE = "```";
+/** Wrap a raw plan body the way an agent's reply does. */
+const planText = (body: string) => `Done.\n\n${FENCE}plan\n${body}\n${FENCE}\n`;
+
+test("parsePlanProposal recovers every tier when a stray ] closes the tiers array early", () => {
+	const body =
+		'{"summary":"Two tiers","tiers":[' +
+		'{"id":"P0","label":"Critical","items":[{"title":"first","detail":"a.ts:1"}]}],' + // stray ] closes tiers
+		'{"id":"P1","label":"Important","items":[{"title":"second","detail":"b.ts:2"}]}]}';
+	const p = parsePlanProposal(planText(body));
+	assert.ok(p, "the block is still a usable proposal");
+	assert.equal(p.summary, "Two tiers", "the summary is read from the raw body");
+	assert.deepEqual(
+		p.tiers.map((t) => [t.id, t.label, t.items.map((i) => i.title)]),
+		[
+			["P0", "Critical", ["first"]],
+			["P1", "Important", ["second"]],
+		],
+		"the tier AFTER the stray closer survives, in document order",
+	);
+});
+
+test("tier mining keeps working when the root object never closes", () => {
+	const body =
+		'{"summary":"S","tiers":[{"id":"P0","items":[{"title":"a"}]}],{"id":"P1","items":[{"title":"b"}]}';
+	const p = parsePlanProposal(planText(body));
+	assert.ok(p);
+	assert.deepEqual(
+		p.tiers.map((t) => t.items.map((i) => i.title)),
+		[["a"], ["b"]],
+	);
+});
+
+test("tier mining reads tiers that sit outside any array", () => {
+	const body = '{"summary":"S","tiers":[{"id":"P0","items":[{"title":"a"}]}] {"id":"P1","items":[{"title":"b"}]}';
+	const p = parsePlanProposal(planText(body));
+	assert.ok(p);
+	assert.equal(p.tiers.length, 2);
+	assert.equal(p.summary, "S");
+});
+
+test("tier mining never invents tiers out of leaf items or the root", () => {
+	// A well-formed block must come out unchanged: the root carries
+	// summary/tiers (excluded) and the items have no `items` key (excluded).
+	const body =
+		'{"summary":"S","tiers":[{"id":"P0","label":"Critical","items":[{"title":"a","detail":"d"}]}]}';
+	const p = parsePlanProposal(planText(body));
+	assert.ok(p);
+	assert.equal(p.tiers.length, 1);
+	assert.equal(p.tiers[0].items.length, 1);
+	assert.equal(p.tiers[0].items[0].title, "a");
+});
+
+// ---------------------------------------------------------------------------
+// endsWithPlanBlock (0.24.0) — the gate for the ad-hoc capture
+// ---------------------------------------------------------------------------
+
+test("endsWithPlanBlock accepts only a block at the very end of the reply", () => {
+	const block = `${FENCE}plan\n{"summary":"s","tiers":[]}\n${FENCE}`;
+	assert.equal(endsWithPlanBlock(`Here you go.\n\n${block}`), true, "a closed trailing fence");
+	assert.equal(endsWithPlanBlock(`Here you go.\n\n${block}\n\n  `), true, "trailing whitespace still counts");
+	assert.equal(endsWithPlanBlock(`Here you go.\n\n${block}\nUse that shape yourself.`), false, "prose after it is content");
+	assert.equal(endsWithPlanBlock('Intro.\n\n```plan\n{"summary":"s"'), true, "an unclosed trailing fence counts too");
+	assert.equal(endsWithPlanBlock("A plain reply with no fence at all"), false);
+	assert.equal(endsWithPlanBlock("```plan mentioned inline``` and more text"), false);
+	assert.equal(endsWithPlanBlock(""), false);
+	assert.equal(endsWithPlanBlock(undefined as unknown as string), false, "non-string input is safe");
 });

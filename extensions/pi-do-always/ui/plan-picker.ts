@@ -5,7 +5,7 @@
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
-import { shouldAutoRun, type DoAlwaysTask } from "../tasks";
+import { UNICODE_MARKERS, shouldAutoRun, type DoAlwaysTask, type Markers } from "../tasks";
 import {
 	createFinisher,
 	isPrintable,
@@ -33,7 +33,8 @@ export function pickPlanTaskForCommits(
 	ctx: ExtensionContext,
 	candidates: DoAlwaysTask[],
 	commitCount: number,
-	markerOf: (task: DoAlwaysTask) => string = (t) => (shouldAutoRun(t) ? "⚡ " : ""),
+	m: Markers = UNICODE_MARKERS,
+	markerOf: (task: DoAlwaysTask) => string = (t) => (shouldAutoRun(t) ? UNICODE_MARKERS.plan + " " : ""),
 ): Promise<DoAlwaysTask | null> {
 	return new Promise<DoAlwaysTask | null>((resolve) => {
 		ctx.ui.custom<DoAlwaysTask | null>((tui, theme, _kb, done) => {
@@ -88,7 +89,7 @@ export function pickPlanTaskForCommits(
 					theme.fg(
 						"dim",
 						truncateToWidth(
-							`  ↑/↓ move  •  ⏎ run  •  esc${filter ? `  •  filter: "${filter}"` : ""}`,
+							`  ${m.keyUpDown}/move  ${m.bullet}  ${m.keyEnter} run  ${m.bullet}  esc${filter ? `  ${m.bullet}  filter: "${filter}"` : ""}`,
 							width - 2,
 							"",
 						),

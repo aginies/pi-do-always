@@ -2,6 +2,99 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **`/do-always task <name|number>`** — an escape hatch for a task whose name (or
+  alias) is spelled exactly like a subcommand keyword. The keywords (`list`,
+  `list-details`, `replan`, `questionnaire`, `mode`, `chain`, `testplan`) are
+  matched before task names and keep that priority, so nothing that works today
+  changes meaning; but such a task used to be unreachable by name, silently.
+  The collision is now reported when the config loads, naming the keyword and
+  the escape hatch, and `task` resolves numbers, names and aliases exactly like
+  the bare form does (including the `when` check and the guards).
+- **Quoted arguments**: `"double quotes"` keep a multi-word name in one token, so
+  `/do-always mode "Review run"` cycles that task instead of looking for a task
+  named `Review` in mode `run`, and `/do-always task "my list"` reaches a task
+  whose name contains a keyword. Argument splitting is the new pure `splitArgs`
+  helper (an unclosed quote simply runs to the end of the string).
+- **An ASCII marker palette** (`"markers": "ascii"`, default `"unicode"`): the UI
+  draws its state with glyphs — the run-mode markers `⚡`/`▶`/`✎`, the cursor `►`,
+  an empty ORDER cell `·`, a selected commit `◉`, the chain widget's
+  `✓ ▶ ○ ✗ ⊘ –`, its `⛓` header and `📄` report note, the questionnaire's
+  `✓ ◐ ·` tiers and `✎` notes, the `✅` completion summary, the `─` rules and the
+  footer's `⏎ ← → ⌫ ↑/↓ •` key hints. Several are ambiguous-width or missing
+  from some fonts and locales, and the layouts assume their column counts, so a
+  missing glyph shows up as tofu or a misaligned table (the ORDER cell's mouse
+  hit-testing is at a fixed x). The new setting swaps in a 7-bit palette
+  (`* > . o ! / - # report: x + n: ok: - Enter left right BS up/down | ->`) with
+  the *same* cell widths, so the geometry is unchanged; the project file's value
+  wins over the global one, and an invalid value warns and is ignored. Prose
+  punctuation in notifications and reports (`—`, `…`) is deliberately out of
+  scope. A new `test/markers.test.ts` asserts both palettes cover the same
+  fields, that the ascii one is pure 7-bit, that every marker cell is the width
+  the layout reserves, and that a selector rendered with `markers: "ascii"`
+  contains no non-ASCII character at any width.
+- **A JSON Schema for `do-always.json`**, shipped in the package
+  (`extensions/pi-do-always/do-always.schema.json`) and documented in the
+  README: reference it with a `$schema` key — accepted and ignored at runtime —
+  and an editor completes and validates the config as you write it. It covers
+  both config forms, every task field (`name`, `prompt`, `description`,
+  `category`, `aliases`, `mode`, `autoRun`, `questionnaire`, `hidePlan`,
+  `browser`, `hidden`, `notForCommits`, `requireDirty`, `guards`, `when`), the
+  object-form keys (`shortcut`, `merge`, `report`, `questionnaire`, `hidePlan`,
+  `planNudge`, `anyPlan`, `aliases`, `chains`) and the value enums, including
+  the conditional `value` requirement on guards. It is deliberately stricter
+  than the loader: an unknown key is ignored silently at runtime but rejected by
+  the schema, so a typo surfaces in the editor instead of quietly doing nothing.
+  A new `test/schema.test.ts` fails the build on drift in either direction — the
+  schema's property sets must match what `parseConfig` reads, the shipped sample
+  config must be schema-clean, and a config exercising every documented field
+  must parse without a single warning.
+- **Saved chains**: the config's object form accepts a `chains` object mapping a
+  name to its task names in execution order (`{"ship": ["Build", "Tests",
+  "Commit"]}`), so a pipeline no longer has to be rebuilt by hand in the
+  selector's ORDER column every time — and can now be run at all in non-TUI
+  modes, where there is no selector. `/do-always chain` lists them with their
+  steps and run-mode glyphs, `/do-always chain <name>` runs one through the
+  *same* runner as the selector's chain row (guards and fail-fast, one chain at
+  a time, the status widget, the report file, a `fill`-mode step 1 waiting in
+  the editor), and both the subcommand and each chain name autocomplete. Names
+  match case-insensitively, steps resolve by task name or alias, and the project
+  file's chain replaces the global one with the same name. Malformed config is
+  refused with a warning rather than half-run: steps are deduplicated (a repeat
+  is a mistake, not a loop), a chain over the 8-task cap is dropped, and a chain
+  naming a task that does not exist is refused outright, naming the step — the
+  runner would otherwise skip it silently and run a shorter chain.
+
+### Changed
+
+- **The npm package now ships its test suite**
+  (`extensions/pi-do-always/test/*.test.ts`, +156 kB unpacked). 0.23.0 and
+  0.24.0 were published from a working copy that was never committed, and
+  because the tests were not part of the tarball, the only surviving record of
+  what those two releases were supposed to do was their source — the expected
+  behavior had to be reconstructed from the published code. A release can now
+  be verified, or its tests read, from the registry alone.
+
+### Fixed
+
+- **`planBlockDiagnostics` called mine-recoverable plan blocks malformed**: the
+  0.23.0 tier miner lets `parsePlanProposal` read a block whose containers were
+  closed out of order (a stray `]` closing `tiers` early, a root object that
+  never closes), but the diagnostics still reported `malformed` as soon as the
+  lenient JSON parse failed — so the two disagreed on exactly the blocks mining
+  exists for. That was user-visible twice over: `anyPlan`'s capture gate
+  requires `kind === "ok"`, so a mine-recoverable block trailing an ordinary
+  turn stayed in the transcript as raw JSON with no questionnaire, and
+  `/do-always testplan` — the tool that explains parser behavior — misreported
+  the same block as unusable. Both now share one normalization path: when the
+  JSON does not parse, the miner is consulted before the block is called
+  malformed. Genuinely broken JSON still reports `malformed`. The ad-hoc
+  capture is thereby widened (a trailing block that was ignored can now open
+  the questionnaire); `anyPlan: false` still turns the whole path off.
+
 ## [0.25.0] - 2026-12-09
 
 ### Added

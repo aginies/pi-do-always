@@ -31,6 +31,8 @@
  *   /do-always list-details → show the full prompt text each task injects
  *   /do-always mode [task] [plan|run|fill|default] → show or set how a task
  *       runs in this session (the command-line twin of the selector's ctrl+p)
+ *   /do-always chain [name]  → list the saved chains, or run one
+ *   /do-always task <name>   → run a task whose name collides with a keyword
  *   /do-always testplan [ok|malformed|stray|last] → dry-run the plan questionnaire
  *       on a sample reply (or the last assistant reply): shows what the
  *       parser concluded and offers the questionnaire; confirming prints
@@ -55,17 +57,23 @@ import {
 	TEST_PLAN_SAMPLE_MALFORMED,
 	TEST_PLAN_SAMPLE_OK,
 	TEST_PLAN_SAMPLE_STRAY_BRACE,
+	UNICODE_MARKERS,
 	evaluateGuards,
 	evaluateWhen,
+	findTaskByName,
 	formatList,
+	formatNamedChains,
 	formatRunModes,
 	formatSelectedCommits,
 	isValidKeyId,
 	parseRunMode,
 	planBlockDiagnostics,
+	resolveNamedChain,
+	runModeGlyph,
 	runModeLabel,
 	runModeMarker,
 	resolveTask,
+	splitArgs,
 	toPromptContext,
 	type DoAlwaysTask,
 	type SelectedCommit,
@@ -166,8 +174,12 @@ export default function doAlways(pi: ExtensionAPI): void {
 			if (/\{\{\s*selected_commits\s*\}\}/.test(task.prompt)) {
 				chosen = task;
 			} else if (ctx.mode === "tui") {
-				const picked = await pickPlanTaskForCommits(ctx, planTasks, selected.length, (t) =>
-					runModeMarker(runModeFor(state, t)),
+				const picked = await pickPlanTaskForCommits(
+					ctx,
+					planTasks,
+					selected.length,
+					state.markers,
+					(t) => runModeMarker(runModeFor(state, t), state.markers),
 				);
 				if (!picked) {
 					ctx.ui.notify("do-always: no task chosen — commits not used", "info");
@@ -326,6 +338,12 @@ export default function doAlways(pi: ExtensionAPI): void {
 				{ value: "replan", label: "replan" },
 				{ value: "questionnaire", label: "questionnaire (toggle)" },
 				{ value: "mode", label: "mode (show or set how a task runs)" },
+				{ value: "chain", label: "chain (list the saved chains)" },
+				{ value: "task", label: "task <name> (run a task, bypassing the subcommand keywords)" },
+				...Object.entries(state.namedChains).map(([name, steps]) => ({
+					value: `chain ${name}`,
+					label: `chain ${name} — ${steps.join(" → ")}`,
+				})),
 				{ value: "testplan", label: "testplan (dry-run the plan questionnaire)" },
 				...visible.map((t, i) => ({ value: t.name, label: `${i + 1}. ${t.name}` })),
 				// Config-level aliases (key → task name), resolved by `/do-always <key>`.
@@ -359,6 +377,22 @@ export default function doAlways(pi: ExtensionAPI): void {
 
 		const arg = args.trim();
 
+		// `/do-always task <name|n>` is the escape hatch for a task whose name (or
+		// alias) collides with a subcommand keyword: the keywords below are matched
+		// against `cmdArg`, which is empty when a task was forced, while the task
+		// tail resolves `taskArg`. Double quotes keep a multi-word name in one
+		// piece, so a name ending in a mode word stays addressable.
+		const forced = /^task(?:\s|$)/i.test(arg);
+		const cmdArg = forced ? "" : arg;
+		const taskArg = forced ? splitArgs(arg.replace(/^task\s*/i, "")).join(" ") : arg;
+		if (forced && taskArg === "") {
+			ctx.ui.notify(
+				"do-always: /do-always task <name|number> — run a task by name, bypassing the subcommand keywords",
+				"info",
+			);
+			return;
+		}
+
 		if (!arg) {
 			if (ctx.mode === "tui") {
 				await showSelector(state, ctx, context, cache, { fillPrompt, runChain });
@@ -368,7 +402,7 @@ export default function doAlways(pi: ExtensionAPI): void {
 			return;
 		}
 
-		if (arg.toLowerCase() === "list") {
+		if (cmdArg.toLowerCase() === "list") {
 			ctx.ui.notify(formatList(visible), "info");
 			return;
 		}
@@ -378,11 +412,11 @@ export default function doAlways(pi: ExtensionAPI): void {
 		// prompt in the editor). This is the command-line twin of the selector's
 		// ctrl+p; a task's config `mode` field is the permanent knob, an override
 		// here lasts for the session.
-		if (arg.split(/\s+/)[0].toLowerCase() === "mode") {
-			const rest = arg.trim().split(/\s+/).slice(1);
+		if (cmdArg.split(/\s+/)[0].toLowerCase() === "mode") {
+			const rest = splitArgs(cmdArg.trim().slice("mode".length));
 			if (rest.length === 0) {
 				const head = "do-always run modes — ctrl+p in the selector, or /do-always mode <task> [plan|run|fill|default]:";
-				ctx.ui.notify(`${head}\n${formatRunModes(visible, (t) => runModeFor(state, t), (t) => runModeSourceFor(state, t))}`, "info");
+				ctx.ui.notify(`${head}\n${formatRunModes(visible, (t) => runModeFor(state, t), (t) => runModeSourceFor(state, t), state.markers)}`, "info");
 				return;
 			}
 			// The trailing token may be the mode; what precedes it is the task name
@@ -414,9 +448,9 @@ export default function doAlways(pi: ExtensionAPI): void {
 		// Re-open the questionnaire for the last offered plan proposal (e.g.
 		// after an accidental esc). Re-offers the same captured reply, so the
 		// confirm/withdraw behavior is exactly as before.
-		if (arg.toLowerCase() === "replan") {
+		if (cmdArg.toLowerCase() === "replan") {
 			if (!state.lastProposal) {
-				ctx.ui.notify("do-always: no plan proposal to re-open — run a Plan task (⚡) first", "info");
+				ctx.ui.notify(`do-always: no plan proposal to re-open — run a Plan task (${state.markers.plan}) first`, "info");
 				return;
 			}
 			void offerPlanProposal(state, pi, state.lastProposal, ctx);
@@ -424,13 +458,67 @@ export default function doAlways(pi: ExtensionAPI): void {
 		}
 
 		// Toggle the questionnaire on/off for the rest of this session.
-		if (arg.toLowerCase() === "questionnaire") {
+		if (cmdArg.toLowerCase() === "questionnaire") {
 			state.questionnaireEnabled = !state.questionnaireEnabled;
 			ctx.ui.notify(
 				state.questionnaireEnabled
 					? "do-always: questionnaire enabled (plan proposals will be offered)"
 					: "do-always: questionnaire disabled (plan proposals will not be offered)",
 				"info",
+			);
+			return;
+		}
+
+		// Saved chains (the config's `chains` object): list them, or run one
+		// through the same runner the selector's chain row uses — guards, the
+		// report file, the status widget and the one-chain-at-a-time rule all
+		// apply unchanged, and it works in non-TUI modes too (where the
+		// selector's ORDER column is not available at all).
+		if (cmdArg.toLowerCase() === "chain" || cmdArg.toLowerCase().startsWith("chain ")) {
+			const name = cmdArg.trim().slice("chain".length).trim();
+			if (name === "") {
+				if (Object.keys(state.namedChains).length === 0) {
+					ctx.ui.notify('do-always: no saved chains — add a "chains" object to do-always.json', "info");
+					return;
+				}
+				ctx.ui.notify(
+					`do-always saved chains (run one with /do-always chain <name>):\n${formatNamedChains(
+						state.namedChains,
+						state.tasks,
+						(t) => runModeGlyph(runModeFor(state, t), state.markers),
+						state.markers,
+					)}`,
+					"info",
+				);
+				return;
+			}
+			const found = resolveNamedChain(state.namedChains, name);
+			if (!found) {
+				const available = Object.keys(state.namedChains).join(", ");
+				ctx.ui.notify(
+					available === ""
+						? `do-always: unknown chain "${name}" — no saved chains are configured`
+						: `do-always: unknown chain "${name}". Available: ${available}`,
+					"error",
+				);
+				return;
+			}
+			// Resolve every step to its canonical task name (by name or alias):
+			// the runner matches names exactly and skips what it cannot find, so
+			// a renamed task would silently shorten the chain. Report it instead.
+			const steps = found.steps.map((s) => findTaskByName(state.tasks, s));
+			const missing = found.steps.filter((s, i) => steps[i] === undefined);
+			if (missing.length > 0) {
+				ctx.ui.notify(
+					`do-always: chain "${found.name}" refers to unknown task${missing.length !== 1 ? "s" : ""}: ${missing.join(", ")}`,
+					"error",
+				);
+				return;
+			}
+			await runChain(
+				steps.map((t) => (t as DoAlwaysTask).name),
+				ctx,
+				cache,
 			);
 			return;
 		}
@@ -446,8 +534,8 @@ export default function doAlways(pi: ExtensionAPI): void {
 		// check why the questionnaire was or wasn't offered after a real Plan
 		// run. Confirming never sends anything: the execution prompt is
 		// printed instead.
-		if (arg.toLowerCase().startsWith("testplan")) {
-			const [, sub = "ok"] = arg.toLowerCase().split(/\s+/);
+		if (cmdArg.toLowerCase().startsWith("testplan")) {
+			const [, sub = "ok"] = cmdArg.toLowerCase().split(/\s+/);
 			let text: string;
 			let label: string;
 			if (sub === "last") {
@@ -493,7 +581,7 @@ export default function doAlways(pi: ExtensionAPI): void {
 			return;
 		}
 
-		if (arg.toLowerCase() === "list-details") {
+		if (cmdArg.toLowerCase() === "list-details") {
 			// Display only — the description is metadata; selecting a task injects just its prompt.
 			// Render with the current context so what is shown is what gets injected.
 			const strings = toPromptContext(context);
@@ -517,10 +605,10 @@ export default function doAlways(pi: ExtensionAPI): void {
 		// Numbers index the VISIBLE list (what the user sees in the selector and
 		// `list`); names resolve against the full set so picking a hidden task by
 		// name gets an explanatory message below instead of "unknown task".
-		const task = resolveTask(/^\d+$/.test(arg) ? visible : state.tasks, arg, state.aliases);
+		const task = resolveTask(/^\d+$/.test(taskArg) ? visible : state.tasks, taskArg, state.aliases);
 		if (!task) {
 			const available = visible.map((t, i) => `${i + 1}=${t.name}`).join(", ");
-			ctx.ui.notify(`do-always: unknown task "${arg}". Available: ${available}`, "error");
+			ctx.ui.notify(`do-always: unknown task "${taskArg}". Available: ${available}`, "error");
 			return;
 		}
 		// Respect the task's `when` condition: never inject a task hidden for the

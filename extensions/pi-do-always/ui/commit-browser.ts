@@ -12,7 +12,9 @@ import { getKeybindings, matchesKey, truncateToWidth } from "@earendil-works/pi-
 import {
 	COMMIT_BROWSER_MAX,
 	COMMIT_SELECT_MAX,
+	UNICODE_MARKERS,
 	type CommitInfo,
+	type Markers,
 	type SelectedCommit,
 } from "../tasks";
 import { fetchCommitsPage } from "../context";
@@ -30,6 +32,7 @@ import {
 export function browseCommits(
 	ctx: ExtensionContext,
 	initialData?: { commits: CommitInfo[]; hasMore: boolean },
+	m: Markers = UNICODE_MARKERS,
 ): Promise<SelectedCommit[] | null> {
 	return new Promise<SelectedCommit[] | null>((resolve) => {
 		const pageCache = new Map<number, { commits: CommitInfo[]; hasMore: boolean }>();
@@ -146,16 +149,16 @@ export function browseCommits(
 						const c = visibleCommits[i];
 						// Show date divider if it's the first commit in window or date changed
 						if (i === winStart || c.date !== visibleCommits[i - 1].date) {
-							lines.push(theme.fg("dim", `  ── ${c.date} ──`));
+							lines.push(theme.fg("dim", `  ${m.rule}${m.rule} ${c.date} ${m.rule}${m.rule}`));
 						}
 
 						const isCursor = cursor.kind === "commit" && cursor.index === i;
 						const isSelected = selectedMap.has(c.hash);
 						const order = isSelected ? [...selectedMap.keys()].indexOf(c.hash) + 1 : 0;
-						const cursorMark = isCursor ? theme.fg("accent", "►") : " ";
+						const cursorMark = isCursor ? theme.fg("accent", m.cursor) : " ";
 						const globalIdx = page * COMMIT_BROWSER_MAX + i + 1;
 						const num = `${cursorMark} ${String(globalIdx).padStart(2)}`;
-						const marker = isSelected ? `${theme.fg("accent", "◉")} [${order}]` : "  ·  ";
+						const marker = isSelected ? `${theme.fg("accent", m.commitSelected)} [${order}]` : `  ${m.orderEmpty}  `;
 						const hash = theme.fg("dim", c.shortHash.slice(0, 7));
 						const statStr = c.filesChanged > 0 ? `${c.filesChanged}f` : "";
 						const statCell = statStr.padStart(3);
@@ -186,12 +189,12 @@ export function browseCommits(
 
 				// Run row
 				lines.push("");
-				lines.push(separator(theme, width));
+				lines.push(separator(theme, width, m));
 				const runLabel = selectedMap.size === 0
 					? "do on the commits (no commits selected)"
 					: `do on the commits (${selectedMap.size} commit${selectedMap.size !== 1 ? "s" : ""})`;
 				if (cursor.kind === "run") {
-					lines.push(theme.bg("selectedBg", theme.bold(`${theme.fg("accent", "►")} ${runLabel}`)));
+					lines.push(theme.bg("selectedBg", theme.bold(`${theme.fg("accent", m.cursor)} ${runLabel}`)));
 				} else if (selectedMap.size === 0) {
 					lines.push(theme.fg("dim", `  ${runLabel}`));
 				} else {
@@ -200,16 +203,16 @@ export function browseCommits(
 
 				// Footer
 				const pageNavHints: string[] = [];
-				if (page > 0) pageNavHints.push("← prev page");
-				if (currentData.hasMore) pageNavHints.push("→ next page");
-				const pageHintStr = pageNavHints.length > 0 ? `  •  ${pageNavHints.join("  •  ")}` : "";
+				if (page > 0) pageNavHints.push(`${m.keyLeft} prev page`);
+				if (currentData.hasMore) pageNavHints.push(`${m.keyRight} next page`);
+				const pageHintStr = pageNavHints.length > 0 ? `  ${m.bullet}  ${pageNavHints.join(`  ${m.bullet}  `)}` : "";
 
-				let footer = `  space/⏎ select  •  ↑/↓ move${pageHintStr}  •  esc`;
+				let footer = `  space/${m.keyEnter} select  ${m.bullet}  ${m.keyUpDown}/move${pageHintStr}  ${m.bullet}  esc`;
 				if (selectedMap.size > 0) {
-					footer += "  •  ctrl+u clear";
+					footer += `  ${m.bullet}  ctrl+u clear`;
 				}
 				if (filter) {
-					footer += `  •  filter: "${filter}"`;
+					footer += `  ${m.bullet}  filter: "${filter}"`;
 				}
 				lines.push(theme.fg("dim", truncateToWidth(footer, width - 2, "")));
 

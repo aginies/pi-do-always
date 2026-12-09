@@ -44,7 +44,17 @@ For development you can also load it explicitly: `npm run dev` (runs `pi --exten
 |`/do-always replan`|Re-open the plan questionnaire for the last offered proposal (e.g. after an accidental Esc)|
 |`/do-always mode`|List every visible task's run mode (`plan` / `run` / `fill`)|
 |`/do-always mode <task> [plan\|run\|fill\|default]`|Set — or with no mode, cycle — how a task runs for this session (the CLI twin of the selector's `ctrl+p`)|
+|`/do-always chain`|List the saved chains (the config's `chains` object)|
+|`/do-always chain <name>`|Run a saved chain — also works in non-TUI modes|
+|`/do-always task <name\|number>`|Run a task by name, bypassing the subcommand keywords (for a task named `list`, `mode`, …)|
 |`/do-always questionnaire`|Toggle the plan questionnaire on/off for the rest of the session (all tasks)|
+
+The subcommand keywords (`list`, `list-details`, `replan`, `questionnaire`, `mode`, `chain`,
+`testplan`, `task`) are matched **before** task names, so a task or alias spelled exactly like
+one is shadowed — `/do-always list` lists. That collision is reported when the config loads,
+and `/do-always task <name>` always reaches the task. Double quotes keep a multi-word name in
+one piece where an argument would otherwise be read as two (`/do-always mode "Review run"`
+cycles that task instead of looking for a task named `Review` in mode `run`).
 
 The selector supports direct number-pick (1-9), live type-to-filter, arrow/Enter navigation,
 mouse-wheel scrolling, and click-to-select. The quick number-pick covers keys 1-9 only: rows
@@ -84,16 +94,21 @@ one place to spell a task's mode; `/do-always mode` shows where each task's mode
 Press **`ctrl+p`** with the cursor on a task row (in either column) to cycle
 `fill → run → plan` **for the rest of the session** — so one press on a Plan task turns its
 plan mode off and the prompt lands in the editor instead. Nothing is written to any config
-file; the permanent knobs remain `autoRun` and `questionnaire`.
+file; to keep a mode permanently, set the task's `mode` field.
 
 The same control from the command line (useful in non-TUI modes, where there is no selector):
 
 ```text
-/do-always mode                     # list every visible task's effective mode
+/do-always mode                     # list every visible task's effective mode (and its source)
 /do-always mode review changes      # cycle that task: fill → run → plan
 /do-always mode cleanup fill        # set it (aliases: on = plan, off/editor = fill)
-/do-always mode cleanup default     # drop the override, back to the config value
+/do-always mode cleanup default     # drop the session override, back to the config value
+/do-always mode "Review run"        # quote a name whose last word would read as a mode
 ```
+
+The listing says where each mode comes from — `(config `mode`)` for a task that sets the
+field, `(set in this session)` for a `ctrl+p` / `/do-always mode` override, and no note for
+the default derived from `category` / `autoRun` / `questionnaire`.
 
 A session override applies everywhere the task can start: the selector (number-pick, Enter,
 click), `/do-always <n|name>`, a chain's first step (`fill` → step 1 waits in the editor),
@@ -130,6 +145,33 @@ Chains are capped at 8 tasks. Reordering is done by removing a task and re-addin
 column is dropped and the chain is shown on its own line below the list (keyboard
 chaining still works).
 
+### Saved chains
+
+A chain you build often does not have to be rebuilt: the config's `chains` object saves it
+under a name, and `/do-always chain <name>` runs it — which is also the only way to run a
+chain in a non-TUI mode, where there is no selector to build one in.
+
+```json
+{
+  "tasks": [ … ],
+  "chains": {
+    "ship": ["Build", "Tests", "Commit"],
+    "review": ["Review changes"]
+  }
+}
+```
+
+`/do-always chain` lists them with their steps in order (`1. ship — ▶Build → ▶Tests → Commit`),
+and the names autocomplete after `/do-always chain `. Names are matched case-insensitively and
+steps resolve by task name *or alias*. A saved chain goes through the same runner as the
+selector's chain row, so everything below applies to it unchanged: guards, one chain at a
+time, the status widget, the report file, and a `fill`-mode step 1 waiting in the editor.
+
+Rules: steps are deduplicated (a repeated name is a mistake, not a loop), a chain longer than
+the 8-task cap is refused with a warning, a chain naming a task that does not exist is refused
+outright and says which step (the runner would otherwise drop it silently and run a shorter
+chain), and the project file's chain replaces the global one with the same name.
+
 Running a chain sends each step as its own turn, strictly one after another — the next
 step starts only after the previous run has fully finished. Before anything is sent,
 every step's guards are checked against the current state (fail fast: the first blocked
@@ -156,7 +198,8 @@ currently at.
 
 Markers: `✓` completed, `▶` running (or waiting for your Enter on a fill-first step 1),
 `○` pending, `✗` errored / failed to start, `⊘` aborted, `–` skipped because its guards
-no longer hold. The widget is removed when the chain completes; if the chain stops early
+no longer hold. With `"markers": "ascii"` they become `x`, `>`, `o`, `!`, `/`, `-` — see
+[Markers](#markers). The widget is removed when the chain completes; if the chain stops early
 it stays below the prompt as a trace of where it stopped (until your next prompt or a new
 session). Starting a second chain while
 one is running is refused — wait for it to finish or abort the current step with Esc.
@@ -308,6 +351,30 @@ Tasks are read from JSON files (an array of tasks, or the object form `{"tasks":
 |`<project>/.pi/do-always.json`|Project-local; overrides global tasks with the same `name`|
 
 If neither file exists, the built-in defaults (Review changes, Review code, Cleanup, Security, Performance, Propose features, Review commits, Browse commits, Build, Tests, Readme, Release, Commit) are used.
+
+### Schema
+
+The package ships a JSON Schema for the config —
+[`do-always.schema.json`](./extensions/pi-do-always/do-always.schema.json) — so an editor can
+complete and validate `do-always.json` as you write it. Reference it with a `$schema` key, which
+the runtime accepts and ignores (the object form only; a bare array has nowhere to put it):
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/aginies/pi-do-always/master/extensions/pi-do-always/do-always.schema.json",
+  "tasks": [ … ]
+}
+```
+
+To stay offline, point at the installed copy instead —
+`~/.pi/agent/npm/node_modules/pi-do-always/extensions/pi-do-always/do-always.schema.json`
+(`pi list` shows where a package lives).
+
+The schema is deliberately **stricter than the runtime**: a key the parser does not read is
+ignored silently when the config loads, while the schema rejects it (`additionalProperties:
+false`), so a typo surfaces in the editor instead of quietly doing nothing. Invalid *values*
+for known fields warn at load time in both cases. `test/schema.test.ts` fails the build if the
+schema and the parser drift apart in either direction.
 This repo ships a sample in [`do-always.json`](./extensions/pi-do-always/do-always.json) — copy it to one of the
 locations above to make it your own:
 
@@ -347,8 +414,10 @@ In the object form you can also configure the selector shortcut:
 - `questionnaire` (optional) — whether completed auto-run tasks whose reply carries a plan block offer the selection questionnaire. Default `true`; set `false` to keep the plain summary notification. The project file's value wins over the global one. See [Plan questionnaire](#plan-questionnaire).
 - `hidePlan` (optional) — whether the raw `plan` block is stripped from the transcript after a completed auto-run task (TUI only — in non-TUI modes the block is always kept). Default `true`; set `false` to keep the block visible in the conversation. The project file's value wins over the global one.
 - `planNudge` (optional) — whether a completed auto-run Plan task whose reply has no usable plan block (none at all — the model wrote the plan as plain prose — or malformed JSON) triggers one follow-up asking the agent to emit the block before the plain-summary fallback. At most one nudge per run; the nudge run's reply is parsed like any other. Default `true`; set `false` to keep the old behavior (warn and offer no questionnaire). The project file's value wins over the global one.
+- `markers` (optional) — the glyph set the UI draws with: `"unicode"` (default) or `"ascii"` for terminals and fonts that lack the glyphs, or render them double-width. Covers the run-mode markers, the cursor, the chain widget, the questionnaire marks, the rules and the footer key hints — see [Markers](#markers). The project file's value wins over the global one.
 - `anyPlan` (optional) — whether an **ordinary** turn (no Plan auto-run armed) whose reply *ends* with a parseable plan block is captured, stripped and offered as a proposal too. Models imitate the plan-block instruction that is still visible in the conversation context, so a plain "what should we do?" turn can end with a real proposal; without this the raw JSON just sits in the transcript with no way to act on it. The gate is narrow — the block must be the very last thing in the reply and must parse to at least one action item — so a plan fence quoted mid-reply (documentation, an example) is never touched. Default `true`; set `false` to only ever offer proposals from Plan tasks. The project file's value wins over the global one.
 - `aliases` (optional) — a global alias map: an object that maps short alias strings to task names, e.g. `{ "rc": "Review changes", "bl": "Build" }`. Each alias is case-insensitive and is tried before the task's own name, so `/do-always rc` resolves to the task named `Review changes`. Keys and values are trimmed; entries with empty keys or non-string values are silently dropped. The project file's value wins over the global one.
+- `chains` (optional) — saved chains: an object mapping a chain name to its task names in execution order, e.g. `{ "ship": ["Build", "Tests", "Commit"] }`. Run one with `/do-always chain <name>`, list them with `/do-always chain` (see [Saved chains](#saved-chains)). Steps resolve by task name or alias and are deduplicated; a chain over the 8-task cap, or one naming an unknown task, is refused with a message. The project file's chain wins over the global one with the same name.
 
 ```json
 {
@@ -369,6 +438,39 @@ Example project file that only *adds* tasks without overriding the global set:
 ```
 
 Reload Pi (or start a new session) after editing a config file.
+
+## Markers
+
+The UI draws its state with glyphs: the run-mode markers (`⚡` plan, `▶` run), the cursor `►`,
+an ORDER cell that is not in the chain `·`, the chain widget's step markers, the questionnaire's
+tier and item marks, the horizontal rules, and the footer's key hints (`⏎`, `←`, `→`, `⌫`, `•`).
+Several of those are ambiguous-width or simply missing from some fonts and terminal locales, and
+the layouts assume their column counts — so a missing glyph shows up as tofu or a misaligned
+table.
+
+Set `"markers": "ascii"` in either config file (the project file wins) to draw the same UI in
+7-bit:
+
+|Unicode|ASCII|Where|
+|---|---|---|
+|`⚡` `▶` `✎`|`*` `>` —|run-mode markers; a `fill` row carries none in either palette|
+|`►`|`>`|the cursor (selector, commit browser, questionnaire)|
+|`·`|`.`|an ORDER cell not in the chain; an unselected questionnaire row|
+|`◉`|`*`|a commit selected in the browser|
+|`✓` `▶` `○` `✗` `⊘` `–`|`x` `>` `o` `!` `/` `-`|chain widget: completed, running/waiting, pending, errored, aborted, skipped|
+|`⛓`|`#`|the chain widget's header|
+|`📄`|`report:`|the widget note pointing at the report file|
+|`✓` `◐` `·`|`x` `+` `.`|questionnaire tier: all / some / none of its items selected|
+|`✎`|`n:`|an item carries your note|
+|`✅`|`ok:`|the chain-completion summary|
+|`─`|`-`|horizontal rules|
+|`⏎` `←` `→` `⌫` `↑/↓`|`Enter` `left` `right` `BS` `up/down`|footer key hints|
+|`•`|`\|`|the separator between footer hints|
+|`→`|`->`|the arrow joining steps in a chain listing|
+
+The marker cells keep the same column widths in both palettes, so the table geometry — and the
+ORDER cell's mouse hit-testing, which is at a fixed x — is unchanged. Prose punctuation in
+notifications and reports (`—`, `…`) is deliberately not part of the palette.
 
 ## Prompt placeholders
 
@@ -482,4 +584,14 @@ run:
 
 ```bash
 npx tsx test-harness/sim.ts
+```
+
+The published package ships the test suite as well (`extensions/pi-do-always/test/*.test.ts` is in the
+manifest's `files`), so a release can be verified — or its expected behavior read — from the installed
+copy alone, with no git checkout:
+
+```bash
+cd "$(npm root -g)/pi-do-always"     # or ~/.pi/agent/npm/node_modules/pi-do-always
+npm install --no-save tsx @types/node @earendil-works/pi-coding-agent @earendil-works/pi-tui
+node --import tsx --test extensions/pi-do-always/test/*.test.ts
 ```

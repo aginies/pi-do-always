@@ -15,6 +15,7 @@ import {
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import {
+	UNICODE_MARKERS,
 	planItemKey,
 	planSelectedItems,
 	planSelectAll,
@@ -25,6 +26,7 @@ import {
 	type PlanProposal,
 	type PlanSelection,
 	type PlanSelectionEntry,
+	type Markers,
 } from "../tasks";
 import {
 	createFinisher,
@@ -60,6 +62,7 @@ export function showPlanQuestionnaire(
 	ctx: ExtensionContext,
 	proposal: PlanProposal,
 	taskName: string,
+	m: Markers = UNICODE_MARKERS,
 ): Promise<PlanQuestionnaireResult> {
 	return new Promise<PlanQuestionnaireResult>((resolve) => {
 		ctx.ui.custom<PlanQuestionnaireResult>((tui, theme, _kb, done) => {
@@ -124,9 +127,9 @@ export function showPlanQuestionnaire(
 					if (row.kind === "tier") {
 						const ti = row.index;
 						const tier = proposal.tiers[ti];
-						const state = planTierState(proposal, ti, selection);
-						const glyph = state === "all" ? "✓" : state === "partial" ? "◐" : "·";
-						const color = state === "all" ? "success" : state === "partial" ? "warning" : "dim";
+						const tierState = planTierState(proposal, ti, selection);
+						const glyph = tierState === "all" ? m.tierAll : tierState === "partial" ? m.tierSome : m.tierNone;
+						const color = tierState === "all" ? "success" : tierState === "partial" ? "warning" : "dim";
 						const headerText = `  [${glyph}] ${tier.id} — ${tier.label} (${tierCount(ti)})`;
 						if (cursor === i) {
 							lines.push(theme.bg("selectedBg", theme.bold(headerText)));
@@ -139,10 +142,10 @@ export function showPlanQuestionnaire(
 						const ii = row.index;
 						const key = planItemKey(ti, ii);
 						const item = proposal.tiers[ti].items[ii];
-						const mark = selection.has(key) ? theme.fg("success", "✓") : theme.fg("dim", "·");
+						const mark = selection.has(key) ? theme.fg("success", m.itemOn) : theme.fg("dim", m.itemOff);
 						const note = notes.get(key);
 						const title = truncateToWidth(
-							note ? `${item.title}  ✎ ${note}` : item.title,
+							m.note ? `${item.title}  ${m.note} ${note}` : item.title,
 							Math.max(10, width - 8),
 							"…",
 						);
@@ -161,11 +164,11 @@ export function showPlanQuestionnaire(
 				}
 				// Pinned Confirm row (always visible, outside the scroll window).
 				lines.push("");
-				lines.push(separator(theme, width));
+				lines.push(separator(theme, width, m));
 				const totalItems = proposal.tiers.reduce((n, t) => n + t.items.length, 0);
 				const confirmLabel = `Confirm (${selection.size}/${totalItems})`;
 				if (cursor === rows.length - 1) {
-					lines.push(theme.bg("selectedBg", theme.bold(`${theme.fg("accent", "►")} ${confirmLabel}`)));
+					lines.push(theme.bg("selectedBg", theme.bold(`${theme.fg("accent", m.cursor)} ${confirmLabel}`)));
 				} else if (selection.size > 0) {
 					lines.push(theme.fg("accent", `  ${confirmLabel}`));
 				} else {
@@ -175,13 +178,13 @@ export function showPlanQuestionnaire(
 				if (noteKey !== null) {
 					// Note editor: replaces the key hint while active.
 					lines.push(theme.fg("accent", truncateToWidth(`  note> ${noteDraft}`, width - 2, "")));
-					lines.push(theme.fg("dim", "  enter save note  •  esc cancel"));
+					lines.push(theme.fg("dim", `  enter save note  ${m.bullet}  esc cancel`));
 				} else {
 					lines.push(
 						theme.fg(
 							"dim",
 							truncateToWidth(
-								`  space/⏎ toggle  •  a all  •  ctrl+u clear  •  e note  •  ⏎ confirm  •  esc withdraw`,
+								`  space/${m.keyEnter} toggle  ${m.bullet}  a all  ${m.bullet}  ctrl+u clear  ${m.bullet}  e note  ${m.bullet}  ${m.keyEnter} confirm  ${m.bullet}  esc withdraw`,
 								width - 2,
 								"",
 							),

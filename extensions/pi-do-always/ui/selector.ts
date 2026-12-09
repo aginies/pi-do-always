@@ -242,10 +242,10 @@ export async function showSelector(
 			// background alone can be invisible (some themes map selectedBg
 			// to the terminal's default background), so the marker carries
 			// the cursor.
-			const cursorMark = theme.fg("accent", "►");
+			const cursorMark = theme.fg("accent", state.markers.cursor);
 			// Chain-preview marker: the task's run-mode glyph (⚡/▶/—), so the
 			// footer sequence matches the rows after a ctrl+p toggle.
-			const chainMarker = (t: DoAlwaysTask) => runModeGlyph(runModeFor(state, t));
+			const chainMarker = (t: DoAlwaysTask) => runModeGlyph(runModeFor(state, t), state.markers);
 
 			// Header.
 			lines.push(
@@ -287,7 +287,7 @@ export async function showSelector(
 					const task = row.task;
 					// Run mode (session override → config → derived default) drives
 					// the row marker: ⚡ plan, ▶ run, no marker for fill.
-					const marker = runModeMarker(runModeFor(state, task));
+					const marker = runModeMarker(runModeFor(state, task), state.markers);
 					const focused = cursor.kind === "cell" && cursor.row === idx;
 					// Cursor markers: ► in the left gutter = TASK column, ► in the
 					// ORDER cell = ORDER column. The row background is applied too,
@@ -301,7 +301,7 @@ export async function showSelector(
 					const num = inTaskCol
 						? `${cursorMark} ${String(itemRows[idx].globalIndex + 1).padStart(2)}`
 						: inOrderCol && tier === "narrow"
-							? `${theme.fg("warning", "►")} ${String(itemRows[idx].globalIndex + 1).padStart(2)}`
+							? `${theme.fg("warning", state.markers.cursor)} ${String(itemRows[idx].globalIndex + 1).padStart(2)}`
 							: `  ${String(itemRows[idx].globalIndex + 1).padStart(2)}`;
 					// The marker cell is exactly 3 columns wide (⚡ is 2 columns, ▶ 1,
 					// padded) so marked rows align with the others (the ORDER cell is
@@ -316,8 +316,8 @@ export async function showSelector(
 								? truncateToWidth(`${cursorMark}[${row.order}]`, ORDER_COL_W, "", true)
 								: ` [${row.order}] `
 							: inOrderCol
-								? `${cursorMark}  · `
-								: "  ·  ";
+								? `${cursorMark}  ${state.markers.orderEmpty} `
+								: `  ${state.markers.orderEmpty}  `;
 					let line: string;
 					if (tier === "full") {
 						const desc = truncateToWidth(task.description ?? "", descCol, "…", true);
@@ -378,7 +378,7 @@ export async function showSelector(
 
 			// Pinned Run row (always visible, outside the scroll window).
 			lines.push("");
-			lines.push(separator(theme, width));
+			lines.push(separator(theme, width, state.markers));
 			const runLabel = chainRunLabel(chain.items.length);
 			runLine = lines.length;
 			// No play glyph in the label: the ► cursor marker is the only
@@ -402,7 +402,7 @@ export async function showSelector(
 				for (const entry of segments) {
 					if (!entry) continue;
 					for (const seg of typeof entry === "string" ? [entry] : entry) {
-						const candidate = line === "" ? `  ${seg}` : `${line}  •  ${seg}`;
+						const candidate = line === "" ? `  ${seg}` : `${line}  ${state.markers.bullet}  ${seg}`;
 						if (visibleWidth(candidate) <= budget) {
 							line = candidate;
 							break;
@@ -412,26 +412,27 @@ export async function showSelector(
 				return line;
 			};
 			const modeRow = cursor.kind === "cell" ? itemRows[cursor.row] : undefined;
+			const mk = state.markers;
 			// What ctrl+p cycles, spelled out — `fill` has no row marker of its own,
 			// so the footer is where that state is readable.
 			const modeHint = modeRow
-				? [`ctrl+p ${runModeShort(runModeFor(state, modeRow.task))}`, "ctrl+p mode", "ctrl+p"]
+				? [`ctrl+p ${runModeShort(runModeFor(state, modeRow.task), mk)}`, "ctrl+p mode", "ctrl+p"]
 				: null;
 			const clearing = chain.items.length > 0 ? "ctrl+u clear" : null;
 			let footer: string;
 			if (cursor.kind === "run") {
 				footer =
 					chain.items.length > 0
-						? `  ⏎ run: ${formatChainSequence(visibleTasks, chain, chainMarker)}`
-						: "  ⏎ run the chain (chain is empty)";
+						? `  ${mk.keyEnter} run: ${formatChainSequence(visibleTasks, chain, chainMarker, mk)}`
+						: `  ${mk.keyEnter} run the chain (chain is empty)`;
 				lines.push(theme.fg("dim", truncateToWidth(footer, width - 2, "")));
 				return { lines, itemLine, runLine, orderColX };
 			}
 			if (cursor.col === "order") {
 				const inChain = chain.items.includes(modeRow?.task.name ?? "");
-				footer = fitFooter(["← tasks", inChain ? "⏎ remove" : "⏎ add", modeHint, clearing, "esc"], width - 2);
+				footer = fitFooter([`${mk.keyLeft} tasks`, inChain ? `${mk.keyEnter} remove` : `${mk.keyEnter} add`, modeHint, clearing, "esc"], width - 2);
 			} else {
-				footer = fitFooter(["1-9 run now", modeHint, "⏎ select", "→ order", clearing, "⌫ undo", "esc"], width - 2);
+				footer = fitFooter(["1-9 run now", modeHint, `${mk.keyEnter} select`, `${mk.keyRight} order`, clearing, `${mk.keyBackspace} undo`, "esc"], width - 2);
 			}
 			lines.push(theme.fg("dim", footer));
 

@@ -33,6 +33,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import {
+	UNICODE_MARKERS,
 	assistantText,
 	chainSummary,
 	evaluateGuards,
@@ -48,6 +49,7 @@ import {
 	validateChain,
 	type ChainStepOutcome,
 	type DoAlwaysTask,
+	type Markers,
 	type TaskContext,
 } from "./tasks";
 import type { ChainStepStatus, ChainStepView, DoAlwaysState } from "./state";
@@ -119,23 +121,23 @@ function sendAndWait(
 // ── Status widget ────────────────────────────────────────────────────────
 
 /** Status marker glyph (all one column wide) with its color. */
-function stepMarker(status: ChainStepStatus, theme: Theme): string {
+function stepMarker(status: ChainStepStatus, theme: Theme, m: Markers = UNICODE_MARKERS): string {
 	switch (status) {
 		case "completed":
-			return theme.fg("success", "✓");
+			return theme.fg("success", m.stepDone);
 		case "running":
-			return theme.fg("accent", theme.bold("▶"));
+			return theme.fg("accent", theme.bold(m.stepRunning));
 		case "waiting":
-			return theme.fg("warning", "▶");
+			return theme.fg("warning", m.stepRunning);
 		case "aborted":
-			return theme.fg("warning", "⊘");
+			return theme.fg("warning", m.stepAborted);
 		case "error":
 		case "failed-to-start":
-			return theme.fg("error", "✗");
+			return theme.fg("error", m.stepError);
 		case "skipped":
-			return theme.fg("muted", "–");
+			return theme.fg("muted", m.stepSkipped);
 		default:
-			return theme.fg("dim", "○");
+			return theme.fg("dim", m.stepPending);
 	}
 }
 
@@ -215,9 +217,9 @@ function updateChainWidget(state: DoAlwaysState, ctx: ExtensionContext): void {
 			steps.forEach((s, i) => {
 				if (s.status !== "pending") at = i + 1;
 			});
-			lines.push(theme.fg("accent", theme.bold(`⛓ do-always (${at}/${steps.length})`)));
+			lines.push(theme.fg("accent", theme.bold(`${state.markers.chainHeader} do-always (${at}/${steps.length})`)));
 			for (const s of steps) {
-				lines.push(`  ${stepMarker(s.status, theme)} ${s.name}`);
+				lines.push(`  ${stepMarker(s.status, theme, state.markers)} ${s.name}`);
 			}
 			if (note) lines.push(theme.fg("muted", truncateToWidth(`  ${note}`, tui.terminal.columns - 2, "…")));
 			const container = new Container();
@@ -275,8 +277,8 @@ async function finishReport(state: DoAlwaysState, ctx: ExtensionContext): Promis
 			ctx.ui.notify(`do-always: could not update the report file: ${err}`, "warning");
 		}
 	}
-	const prev = state.chainStatus.note ? `${state.chainStatus.note} • ` : "";
-	state.chainStatus.note = `${prev}📄 ${state.chainReport.display}`;
+	const prev = state.chainStatus.note ? `${state.chainStatus.note} ${state.markers.bullet} ` : "";
+	state.chainStatus.note = `${prev}${state.markers.reportNote} ${state.chainReport.display}`;
 	// Chain fully done → show the inline report, then clear the
 	// trace widget. Chain stopped early → keep the trace widget.
 	const allDone = statuses.every((s) => s === "completed");
@@ -553,7 +555,7 @@ export async function runChain(
 				nextContext = await getContext(ctx.cwd);
 				fileCount = nextContext.files.length;
 			}
-			const summary = stepSummary(outcome, first.name, state.chainDurations[0], fileCount);
+			const summary = stepSummary(outcome, first.name, state.chainDurations[0], fileCount, state.markers);
 			ctx.ui.notify(`do-always: step 1/${steps.length} — ${summary}`, "info");
 			await runChainSteps(state, pi, ctx, steps, 1, getContext, nextContext);
 		} finally {
@@ -614,13 +616,13 @@ async function runChainSteps(
 				context = await getContext(ctx.cwd);
 				fileCount = context.files.length;
 			}
-			const summary = stepSummary(outcome, step.name, stepDuration, fileCount);
+			const summary = stepSummary(outcome, step.name, stepDuration, fileCount, state.markers);
 			ctx.ui.notify(`do-always: step ${i + 1}/${steps.length} — ${summary}`, "info");
 			continue;
 		}
 		markChainStopped(state, ctx, i, outcome);
 		await finishReport(state, ctx);
-		const summary = stepSummary(outcome, step.name, stepDuration, 0);
+		const summary = stepSummary(outcome, step.name, stepDuration, 0, state.markers);
 		if (outcome === "failed-to-start") {
 			ctx.ui.notify(`${label} — ${summary} (check model/API key); chain stopped`, "error");
 		} else {
@@ -636,7 +638,7 @@ async function runChainSteps(
 	// Chain-end summary.
 	const completed = state.chainDurations.filter((d) => d > 0).length;
 	const totalMs = state.chainDurations.reduce((a, b) => a + b, 0);
-	const chainSum = chainSummary(completed, steps.length, totalMs);
+	const chainSum = chainSummary(completed, steps.length, totalMs, state.markers);
 	if (state.chainReport) {
 		await finishReport(state, ctx);
 		ctx.ui.notify(`do-always: ${chainSum} — report: ${reportDisplay}`, "info");

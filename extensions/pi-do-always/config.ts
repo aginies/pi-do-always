@@ -11,11 +11,15 @@ import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
 	DEFAULT_TASKS,
 	isTaskVisible,
+	markersFor,
+	mergeNamedChains,
 	mergeTasks,
 	orderTasksByCategory,
 	parseConfig,
 	resolveShortcut,
+	shadowingSubcommand,
 	type DoAlwaysTask,
+	type MarkerSet,
 	type TaskContext,
 } from "./tasks";
 import type { DoAlwaysState } from "./state";
@@ -50,6 +54,10 @@ export interface DoAlwaysConfigValues {
 	anyPlan: boolean;
 	/** Config-level alias map: key → task name (e.g. {"rc": "Review changes"}). */
 	aliases: Record<string, string>;
+	/** Saved chains from the config's `chains` object (project wins by name). */
+	chains: Record<string, string[]>;
+	/** The glyph set the UI draws with (default "unicode"). */
+	markers: MarkerSet;
 }
 
 /**
@@ -74,10 +82,10 @@ export function loadConfig(
 
 	const global = globalRaw !== null
 		? parseConfig(globalRaw, globalPath, onError)
-		: { tasks: [], shortcut: undefined, merge: undefined, report: undefined, questionnaire: undefined, hidePlan: undefined, planNudge: undefined, anyPlan: undefined, aliases: undefined };
+		: { tasks: [], shortcut: undefined, merge: undefined, report: undefined, questionnaire: undefined, hidePlan: undefined, planNudge: undefined, anyPlan: undefined, aliases: undefined, chains: undefined, markers: undefined };
 	const project = projectRaw !== null
 		? parseConfig(projectRaw, projectPath, onError)
-		: { tasks: [], shortcut: undefined, merge: undefined, report: undefined, questionnaire: undefined, hidePlan: undefined, planNudge: undefined, anyPlan: undefined, aliases: undefined };
+		: { tasks: [], shortcut: undefined, merge: undefined, report: undefined, questionnaire: undefined, hidePlan: undefined, planNudge: undefined, anyPlan: undefined, aliases: undefined, chains: undefined, markers: undefined };
 
 	// The project file's merge mode wins; otherwise the global value; otherwise
 	// override (the historical behavior), so existing configs are unaffected.
@@ -86,6 +94,20 @@ export function loadConfig(
 	// Order the merged list by category so the selector numbers, digit-pick,
 	// `/do-always <n>`, and `list` all share one consistent order.
 	const merged = orderTasksByCategory(mergeTasks(global.tasks, project.tasks, DEFAULT_TASKS, mode));
+	// A task (or alias) spelled exactly like a subcommand keyword is shadowed by
+	// it: `/do-always list` lists instead of running the task named "list". The
+	// collision is otherwise silent, so say so and point at the escape hatch.
+	for (const t of merged) {
+		for (const name of [t.name, ...(t.aliases ?? [])]) {
+			const keyword = shadowingSubcommand(name);
+			if (keyword) {
+				onError(
+					`do-always: task "${t.name}" collides with the /do-always ${keyword} subcommand — run it with "/do-always task ${t.name}"`,
+				);
+				break;
+			}
+		}
+	}
 	// Deprecation: the commit browser used to also open for any task named
 	// "Review commits" (configs predating the `browser` field). The name-based
 	// trigger is removed — warn so old configs adopt the explicit field.
@@ -114,6 +136,11 @@ export function loadConfig(
 		anyPlan: project.anyPlan ?? global.anyPlan ?? true,
 		// Same precedence: project, then global, then none.
 		aliases: project.aliases ?? global.aliases ?? {},
+		// Saved chains merge by name: a project chain replaces the global one
+		// with the same name, and chains only one file defines are kept.
+		chains: mergeNamedChains(global.chains, project.chains),
+		// Same precedence: project, then global, then the unicode glyphs.
+		markers: project.markers ?? global.markers ?? "unicode",
 	};
 }
 
@@ -129,6 +156,8 @@ export function applyConfig(state: DoAlwaysState, config: DoAlwaysConfigValues):
 	state.planNudgeEnabled = config.planNudge;
 	state.anyPlanEnabled = config.anyPlan;
 	state.aliases = config.aliases;
+	state.namedChains = config.chains;
+	state.markers = markersFor(config.markers);
 }
 
 /**

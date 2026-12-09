@@ -6,6 +6,7 @@
  */
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, matchesKey } from "@earendil-works/pi-tui";
+import { UNICODE_MARKERS, type Markers } from "../tasks";
 
 /** Max visible rows in a picker's scroll window (shared by all four pickers). */
 export const LIST_MAX_VISIBLE = 12;
@@ -33,8 +34,8 @@ export function scrollWindow(
 }
 
 /** The dim separator line drawn above a pinned action row. */
-export function separator(theme: Theme, width: number): string {
-	return theme.fg("dim", "  " + "─".repeat(Math.max(1, width - 4)));
+export function separator(theme: Theme, width: number, m: Markers = UNICODE_MARKERS): string {
+	return theme.fg("dim", "  " + m.rule.repeat(Math.max(1, width - 4)));
 }
 
 type Keybindings = ReturnType<typeof getKeybindings>;

@@ -348,7 +348,7 @@ export async function offerPlanProposal(
 		);
 		return;
 	}
-	const result = await showPlanQuestionnaire(ctx, proposal, captured.taskName);
+	const result = await showPlanQuestionnaire(ctx, proposal, captured.taskName, state.markers);
 	if (result.kind === "confirm") {
 		if (!opts.dryRun) state.lastProposal = null;
 		const prompt = formatPlanExecutionPrompt(result.items, captured.taskName);

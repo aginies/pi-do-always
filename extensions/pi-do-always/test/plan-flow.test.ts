@@ -1,8 +1,7 @@
 // Regression tests for the plan-questionnaire RUN FLOW (the event state
 // machine in index.ts), not just the parser: an auto-run Plan task must reach a
-// questionnaire even when its own run was interrupted, a stray plan fence must
-// never be attributed to a task that does not owe one, and an ordinary turn
-// that ENDS with a real proposal must still reach a questionnaire (ad-hoc).
+// questionnaire even when its own run was interrupted, and a stray plan fence
+// in an unrelated turn must never open one.
 //
 // The pi runtime is stubbed: the extension boots against a fake `pi`, events
 // are emitted by hand, and `ui.custom` (the questionnaire overlay) is recorded
@@ -20,7 +19,7 @@ type Part = { type: string; text?: string };
 type Msg = { role: string; content: Part[]; stopReason?: string };
 type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
 /** The questionnaire component the extension hands back from ui.custom. */
-type Overlay = { handleInput?: (data: string) => void };
+type Overlay = { handleInput?: (data: string) => void; render?: (width: number) => string[] };
 
 interface Harness {
 	emit(event: string, payload?: Record<string, unknown>): Promise<void>;
@@ -29,6 +28,8 @@ interface Harness {
 	command(args: string): Promise<void>;
 	turn(messages: Msg[]): Promise<void>;
 	questionnaireOpened(): boolean;
+	/** The open questionnaire's rendered text ("" when none is open). */
+	overlayText(): string;
 	/** Answer the open questionnaire the way the TUI keys would. */
 	answer(kind: "confirm" | "withdraw"): Promise<void>;
 	sent(): string[];
@@ -36,10 +37,10 @@ interface Harness {
 	settle(): Promise<void>;
 }
 
-/** Boot the extension against a stub runtime with `tasks` as the global config. */
-function harness(tasks: unknown[], config: Record<string, unknown> = {}): Harness {
+/** Boot the extension against a stub runtime; `extra` adds config-file keys. */
+function harness(tasks: unknown[], extra: Record<string, unknown> = {}): Harness {
 	const dir = mkdtempSync(join(tmpdir(), "pi-do-always-test-"));
-	writeFileSync(join(dir, "do-always.json"), JSON.stringify({ ...config, tasks }));
+	writeFileSync(join(dir, "do-always.json"), JSON.stringify({ tasks, ...extra }));
 	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = dir;
 
@@ -157,6 +158,7 @@ function harness(tasks: unknown[], config: Record<string, unknown> = {}): Harnes
 			await h.settle();
 		},
 		questionnaireOpened: () => overlayOpened,
+		overlayText: () => (overlay?.render ? overlay.render(80).join("\n") : ""),
 		async answer(kind) {
 			(overlay as (Overlay & { __answer?: (k: string) => void }) | null)?.__answer?.(kind);
 			await h.settle();
@@ -193,11 +195,6 @@ function textReply(text: string, stopReason = "stop"): Msg {
 	return { role: "assistant", content: [{ type: "text", text }], stopReason };
 }
 const hasFence = (msg: Msg) => String(msg.content[0]?.text ?? "").includes(FENCE + "plan");
-/** The proposal name an execution prompt was built for ("" when none was sent). */
-function executedFor(h: Harness): string {
-	const prompt = h.sent().find((s) => s.startsWith("Execute the following action items"));
-	return prompt?.match(/from the "([^"]+)" plan proposal/)?.[1] ?? "";
-}
 
 const PLAN_TASK = { name: "Flow Plan", category: "Plan", prompt: "Review and propose a plan." };
 const PLAIN_TASK = { name: "Flow Build", category: "Do", prompt: "Build it." };
@@ -245,99 +242,43 @@ test("Plan run aborted AFTER emitting the block still offers it", async () => {
 });
 
 test("a completed follow-up with no plan block drops the expectation", async () => {
-	const h = harness([PLAN_TASK]);
+	// anyPlan off: this test is about the Plan DEBT lapsing, and since 0.24.0 a
+	// trailing block in an ordinary turn is captured on its own (see the ad-hoc
+	// tests below) — which would open a questionnaire for the wrong reason.
+	const h = harness([PLAN_TASK], { anyPlan: false });
 	await h.start();
 	await h.command("flow plan");
 	await h.turn([textReply("interrupted", "aborted")]);
 	// The user's next turn is unrelated and finishes without a block: the Plan
-	// debt is discharged, so a plan fence two turns later is not attributed to
-	// "Flow Plan" (it is still offered, as an ad-hoc proposal — see below).
+	// debt is discharged, so a plan fence two turns later is not hijacked.
 	await h.turn([textReply("unrelated answer")]);
 	await h.turn([planReply("stray")]);
-	assert.equal(h.questionnaireOpened(), true, "a trailing proposal is still offered");
-	await h.answer("confirm");
-	assert.equal(executedFor(h), "Ad-hoc plan", "but NOT as the lapsed Plan task's proposal");
+	assert.equal(h.questionnaireOpened(), false, "a stray fence after the debt lapsed opens nothing");
 });
 
 test("an interrupted non-Plan auto-run never captures a later fence", async () => {
-	const h = harness([PLAIN_TASK]);
+	// anyPlan off: a Do task owes no block, and the ad-hoc path (0.24.0) is
+	// covered by its own tests below.
+	const h = harness([PLAIN_TASK], { anyPlan: false });
 	await h.start();
 	await h.command("flow build");
 	await h.turn([textReply("interrupted", "aborted")]);
 	const reply = planReply("stray");
 	await h.turn([reply]);
-	// A Do task owes no plan block, so the fence is never attributed to it —
-	// but it IS a real proposal, so the ad-hoc path picks it up.
-	assert.equal(h.questionnaireOpened(), true, "the trailing proposal opens the questionnaire");
-	assert.equal(hasFence(reply), false, "and its fence is stripped from the transcript");
-	await h.answer("confirm");
-	assert.equal(executedFor(h), "Ad-hoc plan", "never attributed to the Do task");
+	assert.equal(h.questionnaireOpened(), false, "a Do task owes no plan block");
+	assert.equal(hasFence(reply), true, "and its fence is left in the transcript");
 });
 
 test("session_start clears a pending Plan follow-up", async () => {
-	const h = harness([PLAN_TASK]);
+	// anyPlan off: what is asserted here is that the debt does not survive a new
+	// session, not the ad-hoc capture of a trailing block.
+	const h = harness([PLAN_TASK], { anyPlan: false });
 	await h.start();
 	await h.command("flow plan");
 	await h.turn([textReply("interrupted", "aborted")]);
 	await h.start(); // a new session
 	await h.turn([planReply("stale")]);
-	await h.answer("confirm");
-	assert.equal(executedFor(h), "Ad-hoc plan", "the previous session's debt does not carry over");
-});
-
-test("an ordinary turn ending with a plan block opens the ad-hoc questionnaire", async () => {
-	// The failure seen in the wild: no do-always task ran at all — the model
-	// imitated the plan-block instruction still visible in the conversation
-	// context and ended a plain reply with a real proposal. The raw JSON stayed
-	// in the transcript and there was no way to act on it.
-	const h = harness([PLAN_TASK]);
-	await h.start();
-	const reply = planReply("adhoc");
-	await h.turn([reply]);
-	assert.equal(h.questionnaireOpened(), true, "the trailing proposal opens the questionnaire");
-	assert.equal(hasFence(reply), false, "and its fence is stripped from the transcript");
-	await h.answer("confirm");
-	assert.equal(executedFor(h), "Ad-hoc plan");
-	assert.ok(h.sent().some((s) => s.includes("fix adhoc")), "the item is executable");
-});
-
-test("a plan block quoted mid-reply is left alone", async () => {
-	// The narrow gate: only a block the reply ENDS with is a proposal. A fence
-	// followed by more prose is content (documentation, an example) and must
-	// survive untouched.
-	const h = harness([PLAN_TASK]);
-	await h.start();
-	const body = JSON.stringify({
-		summary: "quoted",
-		tiers: [{ id: "P0", label: "Critical", items: [{ title: "quoted item" }] }],
-	});
-	const reply = textReply(
-		`Here is an example:\n\n${FENCE}plan\n${body}\n${FENCE}\n\nNote the tier ids.`,
-	);
-	await h.turn([reply]);
-	assert.equal(h.questionnaireOpened(), false, "a mid-reply fence opens nothing");
-	assert.equal(hasFence(reply), true, "and stays in the transcript");
-});
-
-test("anyPlan:false leaves an ordinary turn's plan block untouched", async () => {
-	const h = harness([PLAN_TASK], { anyPlan: false });
-	await h.start();
-	const reply = planReply("off");
-	await h.turn([reply]);
-	assert.equal(h.questionnaireOpened(), false, "the ad-hoc path is disabled");
-	assert.equal(hasFence(reply), true, "and the block is left in the transcript");
-});
-
-test("a malformed trailing plan block in an ordinary turn is left alone", async () => {
-	// No nudge and no strip for an ad-hoc block: nothing was owed, so a broken
-	// fence is the reply's content, not a contract violation.
-	const h = harness([PLAN_TASK]);
-	await h.start();
-	const reply = textReply(`Plan:\n\n${FENCE}plan\n{"summary":"x","tiers":[{oops\n${FENCE}\n`);
-	await h.turn([reply]);
-	assert.equal(h.questionnaireOpened(), false, "an unparseable block opens nothing");
-	assert.equal(hasFence(reply), true, "and is not stripped");
-	assert.ok(!h.sent().length, "nothing is sent");
+	assert.equal(h.questionnaireOpened(), false, "the previous session's debt does not carry over");
 });
 
 test("confirming the questionnaire sends the execution prompt", async () => {
@@ -398,15 +339,106 @@ test("a plan block with a stray closing brace still opens the questionnaire", as
 	);
 });
 
-// ── Tracked auto-runs are never re-captured as ad-hoc ────────────────────────
+// ── Ad-hoc plan capture (anyPlan, 0.24.0) ────────────────────────────────────
 //
-// A reply that belongs to an armed auto-run is served by that run's own summary
-// at agent_end, which returns before the ad-hoc branch — so capturing it there
-// would strip a block that is then dropped, losing the proposal without ever
-// offering it. Run modes make this reachable on purpose: switching a Plan task
-// out of plan mode (ctrl+p → run) leaves the task tracked but expecting no block.
+// Models imitate the plan-block instruction that is still visible in the
+// conversation context, so an ORDINARY turn can end with a real proposal nobody
+// asked for. Such a reply is captured like an auto-run's block (raw text kept
+// for the parser, fence stripped per hidePlan) and offered as "Ad-hoc plan".
+
+test("a malformed trailing plan block in an ordinary turn is left alone", async () => {
+	// No nudge and no strip for an ad-hoc block: nothing was owed, so a broken
+	// fence is the reply's content, not a contract violation.
+	const h = harness([PLAN_TASK]);
+	await h.start();
+	const reply = textReply(`Plan:\n\n${FENCE}plan\n{"summary":"x","tiers":[{oops\n${FENCE}\n`);
+	await h.turn([reply]);
+	assert.equal(h.questionnaireOpened(), false, "an unparseable block opens nothing");
+	assert.equal(hasFence(reply), true, "and is not stripped");
+	assert.ok(!h.sent().length, "nothing is sent");
+});
+
+test("an ordinary turn ending with a plan block is offered as an ad-hoc proposal", async () => {
+	const h = harness([PLAIN_TASK]); // no Plan task ever runs here
+	await h.start();
+	const reply = planReply("adhoc");
+	await h.turn([reply]);
+	assert.equal(h.questionnaireOpened(), true, "a trailing block is actionable");
+	assert.ok(h.overlayText().includes("Ad-hoc plan"), "and it is offered under the ad-hoc name");
+	assert.equal(hasFence(reply), false, "the fence is stripped from the transcript");
+	await h.answer("confirm");
+	assert.ok(h.sent().some((s) => s.startsWith("Execute the following action items")), "confirming sends the selection");
+});
+
+test("an ad-hoc block is captured even with no task configured at all", async () => {
+	const h = harness([]);
+	await h.start();
+	const reply = planReply("no-tasks");
+	await h.turn([reply]);
+	assert.equal(h.questionnaireOpened(), true);
+	assert.ok(h.overlayText().includes("Ad-hoc plan"));
+});
+
+test("a plan fence quoted mid-reply is left alone", async () => {
+	const h = harness([PLAIN_TASK]);
+	await h.start();
+	// The block is followed by prose: it is content (documentation, an example),
+	// not a proposal the user is being handed.
+	const quoted = (planReply("quoted").content[0]?.text ?? "") + "\nUse that shape in your own prompt.";
+	const reply = textReply(quoted);
+	await h.turn([reply]);
+	assert.equal(h.questionnaireOpened(), false, "only a TRAILING block is captured");
+	assert.equal(hasFence(reply), true, "and the fence stays in the transcript");
+});
+
+test("an unclosed trailing plan fence is captured too", async () => {
+	const h = harness([PLAIN_TASK]);
+	await h.start();
+	// The failure mode the lenient parser already recovers: the reply ends
+	// inside the fence (truncated output, trailing tool tags).
+	const reply = textReply(
+		"Here is what I would do.\n\n```plan\n" +
+			'{"summary":"T","tiers":[{"id":"P1","label":"High","items":[{"title":"t1","detail":"d1"}]}]}',
+	);
+	await h.turn([reply]);
+	assert.equal(h.questionnaireOpened(), true, "the trailing unclosed block is still a proposal");
+	assert.ok(h.overlayText().includes("t1"), "and its items are selectable");
+});
+
+test("anyPlan: false restricts proposals to Plan tasks", async () => {
+	const h = harness([PLAIN_TASK], { anyPlan: false });
+	await h.start();
+	const reply = planReply("adhoc-off");
+	await h.turn([reply]);
+	assert.equal(h.questionnaireOpened(), false, "an ordinary turn is never captured");
+	assert.equal(hasFence(reply), true, "and its fence is not stripped");
+});
+
+test("the global questionnaire switch also disables the ad-hoc capture", async () => {
+	const h = harness([PLAIN_TASK], { questionnaire: false });
+	await h.start();
+	const reply = planReply("adhoc-noq");
+	await h.turn([reply]);
+	assert.equal(h.questionnaireOpened(), false);
+	assert.equal(hasFence(reply), true);
+});
+
+test("a Plan auto-run's own block is never offered twice as ad-hoc", async () => {
+	const h = harness([PLAN_TASK]);
+	await h.start();
+	await h.command("flow plan");
+	const reply = planReply("once");
+	await h.turn([reply]);
+	assert.equal(h.questionnaireOpened(), true);
+	assert.ok(h.overlayText().includes("Flow Plan"), "offered under the task's name, not as Ad-hoc plan");
+});
 
 test("a tracked auto-run's reply is never captured as ad-hoc", async () => {
+	// The reply belongs to the armed run: agent_end serves that run's summary
+	// first and never reaches the ad-hoc branch, so capturing here would strip
+	// a block that is then dropped — the proposal would vanish from the
+	// transcript without ever being offered. Non-Plan auto-runs hit this too
+	// (anyPlan), not just tasks switched out of plan mode with ctrl+p.
 	const h = harness([{ ...PLAIN_TASK, autoRun: true }]);
 	await h.start();
 	await h.command("flow build");

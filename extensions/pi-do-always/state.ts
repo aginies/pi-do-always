@@ -5,7 +5,7 @@
  * handlers can be split across modules without a message-passing layer.
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ChainStepOutcome, DoAlwaysTask, RunMode } from "./tasks";
+import { UNICODE_MARKERS, type ChainStepOutcome, type DoAlwaysTask, type Markers, type RunMode } from "./tasks";
 
 /**
  * Status of one chain step for the below-prompt status widget: pending
@@ -121,6 +121,18 @@ export interface DoAlwaysState {
 	anyPlanEnabled: boolean;
 	/** Config-level alias map: key → task name (config `aliases`). */
 	aliases: Record<string, string>;
+	/**
+	 * Saved chains from the config's `chains` object (name → task names in
+	 * execution order), merged across the global and project files. Listed by
+	 * `/do-always chain` and run by `/do-always chain <name>`.
+	 */
+	namedChains: Record<string, string[]>;
+	/**
+	 * The glyph set every render site draws with (config `markers`, default
+	 * unicode): the selector's markers and cursor, the chain widget, the
+	 * questionnaire, the commit browser and the footer key hints.
+	 */
+	markers: Markers;
 
 	// ── Session ─────────────────────────────────────────────────────────────
 	/**
@@ -252,6 +264,8 @@ export function createInitialState(): DoAlwaysState {
 		planNudgeEnabled: true,
 		anyPlanEnabled: true,
 		aliases: {},
+		namedChains: {},
+		markers: UNICODE_MARKERS,
 		lastCtx: null,
 		chainWaiter: null,
 		chainStatus: null,
